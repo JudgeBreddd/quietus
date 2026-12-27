@@ -14,6 +14,7 @@ import { WorkQueueWorker } from './queue.js';
 import { dockerCli } from './rehearsal/helper.js';
 import { RecipeStore } from './rehearsal/recipe.js';
 import { liveProof } from './rehearsal/runner.js';
+import { runAs } from './request-scope.js';
 import { SANDBOX_API_ALIAS } from './sandbox.js';
 import { EventHub } from './sse.js';
 import { StackUpdater } from './updater.js';
@@ -73,7 +74,7 @@ await startBackground({
   run: dockerCli,
   changed: () => events.broadcast('state', { at: Date.now() }),
   refreshStatsCache,
-  syncWud: () => syncWudFromApi(undefined, false),
+  syncWud: () => runAs('watcher:wud', () => syncWudFromApi(undefined, false)),
   checkFloatingTags,
 }, off);
 

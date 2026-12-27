@@ -2551,6 +2551,74 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('U01, U05, U08: each alert channel, the heartbeat and the weekly summary save, test and survive a reload', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      const card = page.getByTestId('alert-ntfy').locator('xpath=ancestor::*[.//*[@data-testid="weekly-digest"]][1]');
+      const boxes = [
+        { id: 'ntfy', field: 'ntfy topic URL', value: 'https://ntfy.example.com/quietus', test: 'Test ntfy' },
+        { id: 'gotify', field: 'Gotify server URL', value: 'https://gotify.example.com', test: 'Test Gotify' },
+        { id: 'apprise', field: 'Apprise API URL', value: 'http://apprise:8000/notify/key', test: 'Test Apprise' },
+        { id: 'heartbeat', field: 'Heartbeat URL', value: 'https://uptime.example.com/api/push/abc', test: 'Test heartbeat' },
+      ];
+      const saves = () => page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PATCH' && r.ok());
+      const put = async (field: string, value: string) => {
+        const saved = saves();
+        await page.getByLabel(field, { exact: true }).fill(value);
+        await page.getByLabel(field, { exact: true }).blur();
+        await saved;
+      };
+      try {
+        await page.goto(s.url);
+        await goTo(page, 'Settings');
+        const digest = page.getByTestId('weekly-digest');
+        let saved = saves();
+        await digest.getByLabel('Weekly summary').click();
+        await saved;
+        await digest.getByText(/Fill in one of the channels above first/).waitFor({ timeout: 4000 });
+
+        for (const b of boxes) await put(b.field, b.value);
+        await put('Gotify token', 'app-token');
+        assert.equal(await page.getByLabel('Gotify token').getAttribute('type'), 'password', 'a token is never shown');
+        assert.equal(await page.getByLabel('Heartbeat URL').getAttribute('type'), 'password', 'a push address holds its key');
+        await digest.getByText(/One message a week through the channels above/).waitFor({ timeout: 4000 });
+
+        // each button tests its own channel; the answer lands in its own box and nowhere else
+        const asked: string[] = [];
+        await page.route('**/api/notifications/test', (route) => {
+          const body = route.request().postData() ?? '';
+          asked.push(boxes.find((b) => body.includes(`"${b.id}"`))?.id ?? body);
+          const ok = !body.includes('"gotify"');
+          return route.fulfill({ json: { ok, status: { ok, at: new Date().toISOString(), message: ok ? 'Delivered.' : 'The server answered 401.' }, settings: {} } });
+        });
+        for (const b of boxes) {
+          saved = saves();
+          await page.getByRole('button', { name: b.test }).click();
+          await saved;
+          await page.getByTestId(`alert-${b.id}`).getByText(b.id === 'gotify' ? /Failed: The server answered 401/ : /^Connected/).waitFor({ timeout: 4000 });
+        }
+        assert.deepEqual(asked, boxes.map((b) => b.id));
+
+        await page.reload();
+        await goTo(page, 'Settings');
+        for (const b of boxes) assert.equal(await page.getByLabel(b.field, { exact: true }).inputValue(), b.value, `${b.field} is kept`);
+        assert.equal(await page.getByLabel('Weekly summary').getAttribute('aria-checked'), 'true');
+        await page.getByTestId('alert-gotify').getByText(/Failed: The server answered 401/).waitFor({ timeout: 4000 });
+        assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        assert.deepEqual(await seriousA11y(page), []);
+        await card.scrollIntoViewIfNeeded();
+        await shot(page, 'alert-channels', w);
+
+        // leave the shared server as it was
+        for (const b of boxes) await put(b.field, '');
+        await put('Gotify token', '');
+        saved = saves();
+        await page.getByLabel('Weekly summary').click();
+        await saved;
+      } finally {
+        await context.close();
+      }
+    });
+
     it('X13: a wrong password says "Wrong username or password"', async () => {
       const { page, context } = await openPage(browser, s, w, true);
       try {

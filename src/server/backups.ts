@@ -295,6 +295,7 @@ export class BackupManager {
         (mounts ? `\nSaved: ${mounts.map((m) => `${m.service} ${m.destination}${m.empty ? ' (empty folder)' : ''}`).join(', ')}` : '') +
         (skipped.length ? `\n${skippedLines(skipped)}` : '') +
         notes.map((n) => `\n${n}`).join(''),
+      ...(record.verified ? { tally: 'backup-verified' as const } : {}),
     });
     // Review P2-4: said once per stack, the first time its database backup holds folders, because every later backup
     // (scheduled ones too) is that much larger and nothing else would say why the backups folder grows.

@@ -53,7 +53,7 @@ docker compose up -d
 1. Open `http://<your-server>:8088` and create the admin login. Do this right away, because whoever opens the page first becomes the admin.
 2. Your stacks are already listed. Quietus starts in **watch-only** mode, so it changes nothing by itself.
 3. Pick a policy for each stack, or press **Accept all suggestions** (databases get `agent-only`, the rest `auto-minor`).
-4. In **Settings**, add a Discord or webhook address, so an alert can reach you.
+4. In **Settings**, add Discord, ntfy, Gotify, Apprise or a webhook, so an alert can reach you.
 5. When you are happy with the policies, turn **Watch-only** off, also in Settings.
 
 The stacks folder must have the same path inside and outside the container, because Docker resolves `./data` in your compose files on the host. If the paths differ, Quietus refuses to run compose commands and shows the line to fix.
@@ -97,7 +97,7 @@ Tags add to the policy. Set them on the stack's page:
 
 ![A stack's page: its containers, update policy, tags and the agent's permission level](docs/images/stack.png)
 
-**Also in the box:** start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; clean up unused images; scheduled backups; Discord and JSON webhook alerts; an operator API with scoped keys; and a work log of every change and who or what made it.
+**Also in the box:** start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; clean up unused images; scheduled backups; alerts through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
 
 ## Details
 

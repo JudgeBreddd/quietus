@@ -720,7 +720,7 @@ describe('R05 round 3 P2: nothing starts a held stack but the operator clearing 
     db.updateStack('app', { apiTier: 'L2' });
     const worker = new AgentTokenWorker(db, docker, updater, events, cfg.publicUrl, cfg.publicUrl);
     const monitor = new HealthMonitor(db, docker, updater, () => undefined, cfg.stacksDir);
-    monitor.syncAndCheck = async () => undefined;
+    monitor.syncAndCheck = async () => true;
     const locks = new OperationLockManager();
     const { app } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency: new IdempotencyCache(), worker, monitor });
     const cookie = `quietus_session=${db.createSession('admin')}`;

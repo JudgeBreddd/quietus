@@ -42,17 +42,17 @@ import type {
 import { BACKUP_POLICY_FIELDS, GUARDED_FIELDS, type GuardActor, invalidTags, isProtected, logRefusal, protectedChange, protectedJobReason } from './guard.js';
 
 import { DEFAULT_API_TIERS } from '../shared/api-tiers.js';
+import { ALERT_CHANNELS, configuredChannels } from '../shared/alert-channels.js';
 
 /** Settings whose value is, or may hold, a secret (a webhook URL carries its token; the status objects carry the URL's reply). An import preview never shows their values. */
-const SECRET_SETTINGS = new Set([
+const SECRET_SETTINGS = new Set<string>([
   'watcherWebhookSecret',
   'wudApiUrl',
   'resticRepo',
   'resticPasswordEnv',
-  'discordWebhookUrl',
-  'genericWebhookUrl',
-  'discordWebhookStatus',
-  'genericWebhookStatus',
+  ...ALERT_CHANNELS.flatMap((ch) => [ch.url, ch.status, ...(ch.token ? [ch.token] : [])]),
+  'heartbeatUrl',
+  'heartbeatStatus',
 ]);
 export { DEFAULT_API_TIERS };
 
@@ -152,6 +152,13 @@ export function defaultSettings(): QuietusSettings {
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
     discordWebhookUrl: process.env.QUIETUS_DISCORD_WEBHOOK || '',
     genericWebhookUrl: process.env.QUIETUS_GENERIC_WEBHOOK || '',
+    ntfyUrl: '',
+    ntfyToken: '',
+    gotifyUrl: '',
+    gotifyToken: '',
+    appriseUrl: '',
+    heartbeatUrl: '',
+    weeklyDigest: false,
     trustProxyHeader: '',
     providerChain: DEFAULT_PROVIDER_CHAIN,
     apiTiers: DEFAULT_API_TIERS,
@@ -210,6 +217,18 @@ function readPendingList(json: unknown): PendingUpdate[] {
 export function pendingFor(stack: Pick<StackRecord, 'pendingUpdate' | 'pendingUpdates'> | null | undefined, serviceName: string): PendingUpdate | null {
   const list = stack?.pendingUpdates ?? (stack?.pendingUpdate ? [stack.pendingUpdate] : []);
   return list.find((p) => p.serviceName === serviceName) ?? null;
+}
+
+/** U05: a counted event on a work-log row: a verified backup, or the bytes a clean-up gave back. */
+export type WorkLogTally = 'backup-verified' | `reclaimed:${number}`;
+
+export interface WeekCounts {
+  updates: number;
+  rollbacks: number;
+  failedRollbacks: number;
+  agentJobs: number;
+  backups: number;
+  reclaimedBytes: number;
 }
 
 export class QuietusDB {
@@ -491,6 +510,14 @@ export class QuietusDB {
     } catch {
       // Column already exists
     }
+    for (const col of ['actor_detail', 'tally']) {
+      try {
+        // U05: what set the row off, and what the weekly digest counts.
+        this.sqlite.exec(`ALTER TABLE work_logs ADD COLUMN ${col} TEXT`);
+      } catch {
+        // Column already exists
+      }
+    }
     for (const col of ['mounts_json', 'skipped_json']) {
       try {
         this.sqlite.exec(`ALTER TABLE backups ADD COLUMN ${col} TEXT`);
@@ -534,8 +561,10 @@ export class QuietusDB {
     const next: QuietusSettings = { ...prev, ...patch };
     // R26: a delivery status belongs to the URL it was measured on. A changed or removed URL starts with none, whatever
     // the patch carries (a full settings save sends the old status back).
-    if (prev.discordWebhookUrl.trim() !== next.discordWebhookUrl.trim()) next.discordWebhookStatus = null;
-    if (prev.genericWebhookUrl.trim() !== next.genericWebhookUrl.trim()) next.genericWebhookStatus = null;
+    for (const ch of ALERT_CHANNELS) {
+      if (prev[ch.url].trim() !== next[ch.url].trim() || (ch.token && prev[ch.token].trim() !== next[ch.token].trim())) next[ch.status] = null;
+    }
+    if (prev.heartbeatUrl.trim() !== next.heartbeatUrl.trim()) next.heartbeatStatus = null;
     // A rehearsal dir left behind may still hold a killed run's scratch: remembered so the boot sweep clears it.
     if (prev.rehearsalDir && prev.rehearsalDir !== next.rehearsalDir) this.setPreviousRehearsalDirs([...this.previousRehearsalDirs(), prev.rehearsalDir]);
     this.sqlite
@@ -1326,24 +1355,28 @@ export class QuietusDB {
     };
   }
 
-  addWorkLog(input: Omit<WorkLogEntry, 'id' | 'createdAt'>): WorkLogEntry {
-    // p17: the request that is running (if any) wrote a row of its own, so the failure-log middleware adds none.
-    if (input.outcome !== 'info') {
-      const scope = requestScope.getStore();
-      if (scope) scope.wrote = true;
+  /** `tally`: what the weekly digest counts and no other column says. */
+  addWorkLog({ tally, ...input }: Omit<WorkLogEntry, 'id' | 'createdAt' | 'actorDetail'> & { tally?: WorkLogTally }): WorkLogEntry {
+    // p17: the request that is running (if any) wrote a row of its own, so the action log adds none.
+    const scope = requestScope.getStore();
+    if (scope) {
+      scope.logged = true;
+      if (input.outcome !== 'info') scope.wrote = true;
     }
     const entry: WorkLogEntry = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
       ...input,
+      // U05: what set it off. Outside a request only Quietus's own timers act.
+      actorDetail: scope?.who ?? (input.actor === 'quietus' ? 'scheduler' : null),
       // C05 round 2: the one choke point for every work log writer: the name-pattern pass (NAME=value) on every line.
       summary: redactSecrets(input.summary),
       details: input.details === null ? null : redactSecrets(input.details),
     };
     this.sqlite
       .prepare(`
-        INSERT INTO work_logs (id, queue_id, stack_name, actor, provider, outcome, summary, details, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO work_logs (id, queue_id, stack_name, actor, provider, outcome, summary, details, created_at, actor_detail, tally)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         entry.id,
@@ -1355,6 +1388,8 @@ export class QuietusDB {
         entry.summary,
         entry.details,
         entry.createdAt,
+        entry.actorDetail,
+        tally ?? null,
       );
     return entry;
   }
@@ -1381,7 +1416,23 @@ export class QuietusDB {
       summary: String(r.summary),
       details: r.details ? String(r.details) : null,
       createdAt: String(r.created_at),
+      actorDetail: r.actor_detail ? String(r.actor_detail) : null,
     }));
+  }
+
+  /** U05: what the weekly digest reports. An agent's own closing row is left out: the updater wrote one for the same update. */
+  weekCounts(since: string): WeekCounts {
+    const rows = this.sqlite.prepare("SELECT outcome, tally FROM work_logs WHERE created_at > ? AND actor != 'agent'").all(since) as Array<{ outcome: string; tally: string | null }>;
+    const of = (outcome: WorkLogEntry['outcome']) => rows.filter((r) => r.outcome === outcome).length;
+    const jobs = this.sqlite.prepare('SELECT COUNT(*) AS n FROM work_queue WHERE finished_at > ? AND provider_used IS NOT NULL').get(since) as { n: number };
+    return {
+      updates: of('updated'),
+      rollbacks: of('rolled-back'),
+      failedRollbacks: of('rollback-failed'),
+      agentJobs: Number(jobs.n),
+      backups: rows.filter((r) => r.tally === 'backup-verified').length,
+      reclaimedBytes: rows.reduce((n, r) => n + (r.tally?.startsWith('reclaimed:') ? Number(r.tally.slice(10)) : 0), 0),
+    };
   }
 
   recordCircuitBreakerAttempt(stackName: string, kind: QueueItemKind): void {
@@ -1444,10 +1495,7 @@ export class QuietusDB {
       pendingUpdates: stacks.filter((s) => s.pendingUpdate !== null).length,
       // an enabled provider whose env var is set (api-key) or whose login path exists (oauth-mount)
       providerReady: settings.providerChain.some((p) => p.enabled && !!p.authPathOrEnv && (p.authMode === 'api-key' ? !!process.env[p.authPathOrEnv] : !loginFolderMissing(p))),
-      notifyFailing: [
-        ...(settings.discordWebhookUrl.trim() && settings.discordWebhookStatus?.ok === false ? ['Discord'] : []),
-        ...(settings.genericWebhookUrl.trim() && settings.genericWebhookStatus?.ok === false ? ['the generic webhook'] : []),
-      ],
+      notifyFailing: configuredChannels(settings).filter((ch) => settings[ch.status]?.ok === false).map((ch) => ch.said),
       backupTotalBytes: backups.reduce((acc, b) => acc + b.sizeBytes, 0),
       backupCount: backups.length,
       backupPileUp: [], // filled in by BackupManager.pileUp (it knows the Restic snapshot counts)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { defaultSettings } from '../src/server/db.js';
 import { describe, it } from 'node:test';
 import { sendEscalationNotification } from '../src/server/notify.js';
 import { protectedRig } from './helpers/protected-rig.js';
@@ -64,9 +65,10 @@ describe('p17 U08: an alert links to the stack', () => {
       return new Response(null, { status: 204 });
     }) as typeof fetch;
     const settings = {
+      ...defaultSettings(),
       discordWebhookUrl: 'https://discord.example.invalid/api/webhooks/1/x',
       genericWebhookUrl: 'https://hooks.example.invalid/y',
-    } as never;
+    };
     await sendEscalationNotification(
       settings,
       { stackName: 'my stack', containerName: null, tier: 'standard', reason: 'r', uiUrl: 'http://quietus.example.invalid' } as never,

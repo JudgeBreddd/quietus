@@ -109,6 +109,7 @@ export async function protectedRig(t: TestContext, dockerOverrides: Partial<Dock
     plainPath,
     db,
     docker,
+    monitor,
     worker,
     updater,
     built,

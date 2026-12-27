@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { logActions } from './action-log.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { OperatorApiKeyRecord, OperatorApiScope, StackRecord } from '../shared/types.js';
@@ -150,6 +151,7 @@ export function createOperatorApiRouter(deps: {
     c.set('apiKey', record);
     await next();
   });
+  app.use('*', logActions(deps.db, '/api/v1', (c) => `key:${(c.get('apiKey') as OperatorApiKeyRecord).name}`));
 
   app.get('/stacks', (c) => {
     const key = c.get('apiKey');

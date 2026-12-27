@@ -1,3 +1,4 @@
+import { digestTick } from './digest.js';
 import type { BackupManager } from './backups.js';
 import type { QuietusDB } from './db.js';
 import type { DockerApi } from './docker.js';
@@ -51,12 +52,12 @@ export function schedulersOff(env: NodeJS.ProcessEnv = process.env): boolean {
  * label, and could be the running restore of another Quietus: only a default install removes those, as it always
  * did), no rehearsal or sandbox startup sweep, no health monitor (its discovery sync and its Docker event listener go with it: the stack list changes only on
  * POST /stacks/sync), no queue worker (a queued agent job stays pending), no backup or update-window scheduler, no
- * WUD sync, no floating-tag check, no stats refresh. Unset, empty or `on`: all of it, as before (`off` is what
+ * WUD sync, no floating-tag check, no stats refresh, no weekly digest. Unset, empty or `on`: all of it, as before (`off` is what
  * `schedulersOff` read).
  */
 export async function startBackground(d: BackgroundDeps, off: boolean): Promise<void> {
   if (off) {
-    console.log('[quietus] QUIETUS_SCHEDULERS=off: no startup sweep, health monitor, queue worker, backup or update scheduler, WUD sync, floating-tag check or stats refresh; Quietus acts only on a request');
+    console.log('[quietus] QUIETUS_SCHEDULERS=off: no startup sweep, health monitor, queue worker, backup or update scheduler, WUD sync, floating-tag check, stats refresh or weekly summary; Quietus acts only on a request');
     return;
   }
   const owner = instanceId(sandboxDataDir());
@@ -93,4 +94,6 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   // C03: floating tags against their registries, hourly (HEAD requests; Docker Hub does not count them as pulls).
   setTimeout(() => void d.checkFloatingTags().catch(() => undefined), 30_000);
   setInterval(() => void d.checkFloatingTags().catch(() => undefined), 60 * 60_000);
+  // U05: the weekly digest, when it is switched on and due.
+  setInterval(() => void digestTick(d.db).catch((e: Error) => console.warn(`[quietus] weekly summary: ${e.message}`)), 60 * 60_000);
 }

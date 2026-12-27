@@ -148,6 +148,18 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   genericWebhookUrl: text,
   discordWebhookStatus: webhookStatus,
   genericWebhookStatus: webhookStatus,
+  ntfyUrl: text,
+  ntfyToken: text,
+  ntfyStatus: webhookStatus,
+  gotifyUrl: text,
+  gotifyToken: text,
+  gotifyStatus: webhookStatus,
+  appriseUrl: text,
+  appriseStatus: webhookStatus,
+  heartbeatUrl: text,
+  weeklyDigest: z.boolean(),
+  digestSentAt: text.nullable(),
+  heartbeatStatus: webhookStatus,
   providerChain: z.array(
     z
       .object({
