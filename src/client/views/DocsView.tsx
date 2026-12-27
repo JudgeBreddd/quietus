@@ -37,7 +37,7 @@ export function DocsView() {
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
             <Badge variant="default">auto-all</Badge>
             <p className="text-xs text-muted-foreground">
-              <strong className="text-foreground">Hands-off utilities:</strong> Quietus automatically updates any new version (patch, minor, or major). Best for stateless tools like Homepage, Node Exporter, cAdvisor, Diun, Socket Proxy, or dashboards you don't store critical data in.
+              <strong className="text-foreground">Hands-off utilities:</strong> Quietus automatically updates any new version (patch, minor, or major), except a new major version of a database, which waits for you. Best for stateless tools like Homepage, Node Exporter, cAdvisor, Diun, Socket Proxy, or dashboards you don't store critical data in.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">

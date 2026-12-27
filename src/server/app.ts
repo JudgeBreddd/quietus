@@ -49,6 +49,8 @@ import { buildComposeFromPatterns, extractHousePatterns } from './templates.js';
 import { heldMessage, isFailedUpdate } from '../shared/failed-update.js';
 import { enqueueUpdateFix, StackUpdater } from './updater.js';
 import { checkContainerFloating, type FloatingCheck, imageFloats, type ImageRef, indexDigests, limitConcurrency, recordFloatingChecks, remoteDigest, type RemoteDigest } from './registry.js';
+import { databaseHold } from './database-guard.js';
+import { containerDbKind } from './rehearsal/mounts.js';
 import { decideUpdateAction, detectInstalledWatchers, fetchReleaseNotesPreview, fetchWudUpdates, isWithinUpdateWindow, type NormalizedWatcherEvent, parseWatcherPayload } from './watchers.js';
 
 
@@ -423,10 +425,13 @@ export function createApp(deps: AppDeps) {
     const tags = db.getSettings().floatingTags;
     return db.listStacks().map((s) => {
       // c04-ui round 2 P3: the button's label (Review and approve) reads this; the click's 409 decides.
-      const pendingUpdates = (s.pendingUpdates ?? []).map((p) => (updater.recipeCosts(s.name, p.serviceName) ? { ...p, recipeCosts: true } : p));
+      const pendingUpdates = (s.pendingUpdates ?? []).map((p) => {
+        const held = databaseHold(s, p);
+        return { ...p, ...(updater.recipeCosts(s.name, p.serviceName) ? { recipeCosts: true } : {}), ...(held ? { databaseHold: held } : {}) };
+      });
       return {
         ...s,
-        containers: s.containers.map((ctn) => ({ ...ctn, floating: imageFloats(ctn.image, tags) })),
+        containers: s.containers.map((ctn) => ({ ...ctn, floating: imageFloats(ctn.image, tags), database: containerDbKind(ctn) !== null })),
         pendingUpdates,
         pendingUpdate: pendingUpdates[0] ?? s.pendingUpdate,
       };
@@ -759,7 +764,9 @@ export function createApp(deps: AppDeps) {
       });
       // R13 sends an unclassified update on auto-minor to the agent only when nobody asked: the owner's click is the
       // decision it waits for, so the click applies it (a floating tag's by digest, C03), as before R13.
-      const unclassifiedClick = stack.tier === 'auto-minor' && pending.semverDiff === 'unknown';
+      // U04: the same on auto-all, for a database whose tags do not say; one whose tags prove a new major is not.
+      const unclassifiedClick =
+        (stack.tier === 'auto-minor' || stack.tier === 'auto-all') && pending.semverDiff === 'unknown' && databaseHold(stack, { ...pending, newTag }) !== 'major';
       toAgent = (decision === 'queue-agent' && !unclassifiedClick) || (pending.semverDiff === 'major' && stack.tier !== 'auto-all');
     }
     // C04 UI review P1-1: a recipe with a cost runs only once the owner approved that version; asked before the typed
@@ -785,7 +792,7 @@ export function createApp(deps: AppDeps) {
       return c.json({
         ok: true,
         queuedAgent: true,
-        message: `Routed ${pending.semverDiff} update (${pending.currentTag} -> ${newTag}) to the sandboxed agent because it is outside ${stack.tier} auto-update policy.`,
+        message: `Routed ${pending.semverDiff} update (${pending.currentTag} -> ${newTag}) to the sandboxed agent because ${databaseHold(stack, { ...pending, newTag }) ? 'it can move a database to a new major version' : `it is outside ${stack.tier} auto-update policy`}.`,
       });
     }
 
