@@ -31,6 +31,8 @@ class World extends DockerClient {
   ) {
     super('/nonexistent.sock', () => stacks, guard);
     this.setStackLocks(UNLOCKED_FOR_TESTS);
+    // The bind sources here are made up. As in a container, a missing one is not judged (R03b: redeploy-guard.test.ts).
+    Reflect.set(this, 'inContainer', true);
   }
   /** Quietus on the host: every path is the host's (a test run inside a container would see none of them). */
   override async selfView() {

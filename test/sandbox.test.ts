@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import type { ProviderEntry, QueueItem } from '../src/shared/types.js';
 import { defaultSettings } from '../src/server/db.js';
-import { runInEphemeralSandbox, type Exec } from '../src/server/sandbox.js';
+import { runInEphemeralSandbox, SANDBOX_UID, type Exec } from '../src/server/sandbox.js';
 import { makeStack } from './helpers/make-stack.js';
 
 // R08: the sandbox's work folder, network and timeout cleanup, with Docker replaced by a recorder.
@@ -219,6 +219,16 @@ describe('agent sandbox (R08)', () => {
   describe('oauth-mount (P1)', () => {
     const HOST_CRED = '/home/someone/.claude';
     const oauth: ProviderEntry = { ...provider, authMode: 'oauth-mount', authPathOrEnv: HOST_CRED };
+    // Handing the login copy to the sandbox's user needs root or that uid, and these tests run as anyone. Any other chown is real.
+    const realChownSync = fs.chownSync;
+    before(() => {
+      fs.chownSync = (p, uid, gid) => {
+        if (uid !== SANDBOX_UID || gid !== -1) realChownSync(p, uid, gid);
+      };
+    });
+    after(() => {
+      fs.chownSync = realChownSync;
+    });
     const setupCred = () => {
       const credDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qsbx-cred-'));
       fs.writeFileSync(path.join(credDir, '.credentials.json'), '{"token":"original"}');
