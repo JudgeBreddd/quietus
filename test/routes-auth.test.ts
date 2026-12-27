@@ -134,6 +134,7 @@ const PUBLIC_ROUTES: Record<string, { reason: string; probes: Probe[] }> = {
     ],
   },
   'ALL /assets/*': { reason: 'built client JS/CSS (static files)', probes: [{ path: '/assets/missing.js', status: 404 }] },
+  'ALL /app/*': { reason: 'home-screen icons and web manifest (static files)', probes: [{ path: '/app/missing.png', status: 404 }] },
   'GET /*': { reason: 'the client index.html for any other path (static file)', probes: [{ path: '/stacks', status: 200 }] },
 };
 

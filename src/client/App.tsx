@@ -86,6 +86,8 @@ export function App() {
   const applyTheme = useCallback((theme: ThemeId) => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.toggle('dark', theme !== 'daylight');
+    // The phone's status bar takes the page's own colour, so a light theme gets a light bar.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(document.body).backgroundColor);
   }, []);
 
   // A slower, older refresh must not overwrite a newer one (the undo of a tier change raced it).
@@ -267,11 +269,11 @@ export function App() {
     );
   }
 
-  const nav: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
+  const nav: Array<{ id: NavTab; label: string; short?: string; icon: typeof Activity }> = [
     { id: 'overview', label: 'Overview', icon: Activity },
     { id: 'stacks', label: 'Stacks', icon: Layers },
-    { id: 'queue', label: 'Queue & Work Log', icon: ListTodo },
-    { id: 'agents', label: 'Agents & API', icon: Bot },
+    { id: 'queue', label: 'Queue & Work Log', short: 'Queue', icon: ListTodo },
+    { id: 'agents', label: 'Agents & API', short: 'Agents', icon: Bot },
     { id: 'settings', label: 'Settings', icon: Settings },
     { id: 'docs', label: 'Docs', icon: BookOpen },
   ];
@@ -283,7 +285,7 @@ export function App() {
       <ConfirmNameDialog />
       <ConfirmDialog />
       <div className="flex min-h-screen flex-col lg:flex-row">
-        {/* X06: below lg the sidebar is a top bar: logo and actions on one row, the nav under them (icons only on a phone). */}
+        {/* X06: below lg the sidebar is a top bar: logo and actions on one row, the nav under them (on a phone, a short name under each icon). */}
         <aside className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border bg-card/70 p-3 lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:items-stretch lg:overflow-y-auto lg:border-r lg:border-b-0 lg:p-4">
           <div className="contents lg:block">
             <div className="flex items-center gap-2.5 px-2 lg:pb-5">
@@ -303,12 +305,14 @@ export function App() {
                     type="button"
                     onClick={() => setTab(item.id)}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex items-center justify-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer lg:w-full lg:justify-start ${
+                    aria-label={item.label}
+                    className={`flex items-center justify-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer max-sm:flex-col max-sm:gap-1 max-sm:px-1 max-sm:text-xs lg:w-full lg:justify-start ${
                       active ? 'bg-primary/15 text-primary font-medium' : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                     }`}
                   >
                     <Icon className="h-4 w-4" />
-                    <span className="max-sm:sr-only lg:not-sr-only">{item.label}</span>
+                    <span className="sm:hidden">{item.short ?? item.label}</span>
+                    <span className="max-sm:hidden">{item.label}</span>
                   </button>
                 );
               })}
