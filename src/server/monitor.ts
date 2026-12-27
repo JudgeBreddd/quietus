@@ -1,6 +1,7 @@
 import { listComposeStacksOnDisk } from './compose.js';
 import type { QuietusDB } from './db.js';
 import type { DockerApi, DockerEvent } from './docker.js';
+import { protectedTagRecheck } from './guard.js';
 import type { StackUpdater } from './updater.js';
 
 const KILL_WINDOW_MS = 10 * 60_000;
@@ -170,7 +171,11 @@ export class HealthMonitor {
   private async syncDiscovery(): Promise<void> {
     const listedAt = new Date().toISOString();
     const containers = await this.docker.listContainers();
-    this.db.upsertDiscoveredContainers(containers, listComposeStacksOnDisk(this.stacksDir), listedAt);
+    // U07: a label that just protected a stack is checked against the others like the tag set by hand.
+    for (const name of this.db.upsertDiscoveredContainers(containers, listComposeStacksOnDisk(this.stacksDir), listedAt)) {
+      const stack = this.db.getStack(name);
+      if (stack) protectedTagRecheck(this.db, this.stacksDir, stack);
+    }
   }
 
   private async handleDockerEvent(ev: DockerEvent): Promise<void> {

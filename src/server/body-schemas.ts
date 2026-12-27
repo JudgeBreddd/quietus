@@ -73,7 +73,7 @@ export const OPERATOR_STACK_FIELDS: Record<OperatorApiScope, readonly WritableSt
 };
 
 /** What an export carries beside the writable fields. An import reads `name` and never writes the rest. */
-const IMPORT_IGNORED_STACK_FIELDS = ['name', 'composeFile', 'containers', 'updatedAt', 'confirmedForeignVolumes', 'hold', 'operatorStopped', ...Object.keys(SERVER_STACK_SHAPE)];
+const IMPORT_IGNORED_STACK_FIELDS = ['name', 'composeFile', 'containers', 'updatedAt', 'confirmedForeignVolumes', 'hold', 'operatorStopped', 'labelFields', 'labelTags', 'labelWarnings', ...Object.keys(SERVER_STACK_SHAPE)];
 
 export interface BodyRefusal {
   error: string;

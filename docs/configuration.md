@@ -41,6 +41,31 @@ Webhooks go to `/api/webhooks/watcher/<kind>`. Send the secret from Settings in 
 - If your compose file takes the tag from `.env`, the variable is changed there.
 - To freeze a service, use the `pinned` policy.
 
+## Settings in your compose file
+
+Put a stack's settings in its compose file and they survive a lost Quietus database. All four labels are optional, and any service in the stack can carry them.
+
+| Label | Values |
+|---|---|
+| `quietus.tier` | `auto-all`, `auto-minor`, `agent-only`, `pinned` or `unassigned` |
+| `quietus.tags` | A comma list, such as `media,window:02-05` |
+| `quietus.backup` | `off`, `every-12h`, `daily-03` or `weekly-sun-03` |
+| `quietus.probe` | An http or https address to check |
+
+```yaml
+services:
+  web:
+    image: nginx:1.27
+    labels:
+      quietus.tier: auto-minor
+      quietus.tags: media,window:02-05
+```
+
+- **A label wins.** Its field is read-only in the app and shows "Set by label". Recreate the stack after changing one. Take the label out and the field is yours to edit again, with its last value.
+- **A typo is safe.** A tier that does not exist makes the stack `unassigned`, so nothing updates by itself. The stack's page shows what is wrong.
+- **Labels never take `protected` off.** They can add it.
+- **Labels baked into an image are ignored,** so no image can set its own policy. If yours has the same value as the image's, it is ignored too.
+
 ## Behind a reverse proxy
 
 Set `QUIETUS_TRUST_PROXY_HOPS` to the number of proxies in front of Quietus: `1` for a single nginx, Caddy or Traefik. Without it, every visitor shares the proxy's address, and five failed logins by anyone lock everyone out for up to 15 minutes.

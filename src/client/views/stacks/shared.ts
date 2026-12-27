@@ -14,7 +14,7 @@ export const TIERS: UpdateTier[] = ['unassigned', 'auto-all', 'auto-minor', 'age
 export const API_TIERS: ApiAccessTier[] = ['L0', 'L1', 'L2', 'L3'];
 export const isProtected = (stack: StackRecord) => stack.tags.includes('protected');
 
-export const COMMON_TAGS = ['blue-green', 'backup:auto', 'protected', 'shadow-dry-run', 'window:02-05', 'http-probe', 'no-auto-heal'];
+export const COMMON_TAGS = ['blue-green', 'protected', 'shadow-dry-run', 'window:02-05', 'http-probe', 'no-auto-heal'];
 
 export const TIER_FEEDBACK: Record<UpdateTier, string> = {
   unassigned: 'Moved to Unassigned: Quietus will watch health only and never touch this stack.',

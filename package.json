@@ -24,7 +24,7 @@
   },
   "quietus": {
     "coverageFloor": 74,
-    "testFloor": 2008,
+    "testFloor": 2019,
     "levelledTests": [
       "test/docker-level-real.test.ts",
       "test/browser/ui.test.ts"

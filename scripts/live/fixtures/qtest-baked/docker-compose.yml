@@ -1,0 +1,12 @@
+# Fixture for check-labels.sh: the image carries quietus.tier itself, the compose file says nothing (U07).
+services:
+  app:
+    image: @QT_REGISTRY@/qtest-baked:1
+    command: ["sleep", "3600"]
+    init: true
+    labels:
+      quietus-test: "1"
+networks:
+  default:
+    labels:
+      quietus-test: "1"

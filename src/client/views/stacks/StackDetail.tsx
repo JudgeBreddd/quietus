@@ -50,6 +50,16 @@ import {
 } from './shared';
 import { StatusBanner } from './StatusBanner';
 
+/** U07: says which compose label sets a field, so its controls being off explains itself. */
+function SetByLabel({ label }: { label?: string }) {
+  if (!label) return null;
+  return (
+    <Badge variant="outline" className="px-1.5 text-[0.6875rem] font-normal" title="Change it in the compose file, then recreate the stack.">
+      Set by label {label}
+    </Badge>
+  );
+}
+
 /** The selected stack: header actions, lifecycle buttons and the Policy, Config Files and Images & Logs tabs. */
 export function StackDetail(props: {
   stack: StackRecord;
@@ -341,6 +351,10 @@ export function StackDetail(props: {
       </div>
     );
   }
+
+  // U07: a field a compose label sets is read-only here; `protected` can still be switched unless the label lists it.
+  const byLabel = selected.labelFields ?? {};
+  const tagLocked = (tag: string) => Boolean(byLabel.tags) && (tag !== 'protected' || Boolean(selected.labelTags?.includes(tag)));
 
   async function toggleTag(stack: StackRecord, tag: string) {
     const adding = !stack.tags.includes(tag);
@@ -765,6 +779,17 @@ export function StackDetail(props: {
                 </div>
               </div>
 
+              {!!selected.labelWarnings?.length && (
+                <div data-testid="label-warnings" className="space-y-1 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-hidden /> Compose labels
+                  </div>
+                  {selected.labelWarnings.map((w) => (
+                    <p key={w} className="break-words text-foreground/80">{w}</p>
+                  ))}
+                </div>
+              )}
+
               {/* Update Tier */}
               <div className="space-y-2">
                 {(() => {
@@ -773,6 +798,7 @@ export function StackDetail(props: {
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 font-medium">
                         Update Tier <InfoTip text="Pick how hands-off you want this app to be. Takes effect immediately." />
+                        <SetByLabel label={byLabel.tier} />
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Badge variant={hint.variant} className="px-1.5 text-[0.6875rem]">
@@ -789,6 +815,7 @@ export function StackDetail(props: {
                       key={tier}
                       size="sm"
                       variant={selected.tier === tier ? 'default' : 'outline'}
+                      disabled={Boolean(byLabel.tier)}
                       onClick={async () => {
                         if (!(await confirmTier(selected, tier))) return;
                         const text = tierNote(selected.pendingUpdate, tier, TIER_FEEDBACK[tier]);
@@ -806,7 +833,8 @@ export function StackDetail(props: {
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-medium">
                   Behavior & Custom Tags{' '}
-                  <InfoTip text="Built-in tags change behavior (blue-green, backup:auto, protected, http-probe, no-auto-heal). Custom tags (like overwatch, media, dev-space) are purely for grouping and filtering." />
+                  <InfoTip text="Built-in tags change behavior (blue-green, protected, http-probe, no-auto-heal). Custom tags (like overwatch, media, dev-space) are purely for grouping and filtering." />
+                  <SetByLabel label={byLabel.tags} />
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {COMMON_TAGS.map((tag) => (
@@ -814,6 +842,7 @@ export function StackDetail(props: {
                       key={tag}
                       size="sm"
                       variant={selected.tags.includes(tag) ? 'secondary' : 'outline'}
+                      disabled={tagLocked(tag)}
                       onClick={() => void toggleTag(selected, tag)}
                     >
                       {selected.tags.includes(tag) ? '✓ ' : '+ '}
@@ -823,12 +852,12 @@ export function StackDetail(props: {
                   {selected.tags
                     .filter((t) => !COMMON_TAGS.includes(t))
                     .map((tag) => (
-                      <Button key={tag} size="sm" variant="secondary" onClick={() => void toggleTag(selected, tag)}>
-                        #{tag} ×
+                      <Button key={tag} size="sm" variant="secondary" disabled={tagLocked(tag)} onClick={() => void toggleTag(selected, tag)}>
+                        #{tag}{tagLocked(tag) ? '' : ' ×'}
                       </Button>
                     ))}
                 </div>
-                <div className="flex max-w-sm gap-2 pt-1">
+                {!byLabel.tags && <div className="flex max-w-sm gap-2 pt-1">
                   <Input
                     className="min-w-0"
                     value={customTagInput}
@@ -858,7 +887,7 @@ export function StackDetail(props: {
                   >
                     Add Tag
                   </Button>
-                </div>
+                </div>}
               </div>
 
               {/* API Permission Level */}
@@ -901,7 +930,7 @@ export function StackDetail(props: {
                             size="sm"
                             variant="outline"
                             className="h-6 px-2 text-[0.75rem]"
-                            disabled={probeBusy}
+                            disabled={probeBusy || Boolean(byLabel.httpProbeUrl)}
                             onClick={async () => {
                               setProbeBusy(true);
                               setProbeResult(null);
@@ -950,8 +979,10 @@ export function StackDetail(props: {
                           </Button>
                         </div>
                       </div>
+                      {byLabel.httpProbeUrl && <div><SetByLabel label={byLabel.httpProbeUrl} /></div>}
                       <Input
                         value={probeInput}
+                        disabled={Boolean(byLabel.httpProbeUrl)}
                         onChange={(e) => setProbeInput(e.target.value)}
                         placeholder="http://192.168.x.x:8080/health"
                         onBlur={() => {
@@ -1012,12 +1043,14 @@ export function StackDetail(props: {
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="text-[0.75rem] text-muted-foreground">Schedule:</span>
+                      <SetByLabel label={byLabel.backupSchedule} />
                       {BACKUP_SCHEDULES.map((sch) => (
                         <Button
                           key={sch.id}
                           size="sm"
                           className="h-6 px-2 text-[0.75rem]"
                           variant={(selected.backupSchedule || 'off') === sch.id ? 'default' : 'outline'}
+                          disabled={Boolean(byLabel.backupSchedule)}
                           onClick={() =>
                             saveField(
                               selected.name,
