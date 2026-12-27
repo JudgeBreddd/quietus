@@ -113,6 +113,9 @@ export function fromImageProblem(service: string, from: FromImage): string {
 /** ponytail: "serves DNS" = publishes host port 53; a DNS server on the host network is not seen. */
 const servesDns = (stack: StackRecord): boolean => stack.containers.some((c) => c.ports.some((p) => p.startsWith('53->')));
 
+/** ponytail: U06, the longest any container may stay in Docker's `starting`; a healthcheck that needs more is a setting away. */
+const STARTING_CAP_SEC = 30 * 60;
+
 export class StackUpdater {
   private windowTimer: NodeJS.Timeout | null = null;
   private windowRunning = false;
@@ -1328,7 +1331,7 @@ export class StackUpdater {
         for (const l of output.split('\n').filter(Boolean).slice(-50)) lines.push(`  ${svc}: ${mask(l)}`);
         return { exitCode, output };
       },
-      waitHealthy: (svc, maxS) => this.waitForHealthy(stack, svc, maxS),
+      waitHealthy: (svc, maxS) => this.waitForHealthy(stack, svc, maxS, maxS),
     };
   }
 
@@ -1405,8 +1408,14 @@ export class StackUpdater {
     return failed;
   }
 
-  async waitForHealthy(stack: StackRecord, serviceName: string, timeoutSec: number): Promise<boolean> {
+  /**
+   * U06: past the time limit it keeps waiting while Docker still says `starting` (a healthcheck with a long start_period,
+   * a migration), until Docker gives its own verdict or `startingCapSec` is over. A recipe's own limit is exact.
+   */
+  async waitForHealthy(stack: StackRecord, serviceName: string, timeoutSec: number, startingCapSec = Math.max(timeoutSec, STARTING_CAP_SEC)): Promise<boolean> {
     const deadline = Date.now() + timeoutSec * 1000;
+    const cap = Date.now() + startingCapSec * 1000;
+    let starting = false;
     const requiredConsecutive = timeoutSec > 2 ? 2 : 1;
     let consecutiveHealthy = 0;
 
@@ -1415,8 +1424,10 @@ export class StackUpdater {
       await new Promise((r) => setTimeout(r, 3000));
     }
 
-    while (Date.now() < deadline) {
+    // The second healthy check of a container that only just stopped `starting` may fall after the limit too.
+    while (Date.now() < deadline || (Date.now() < cap && starting)) {
       const check = await this.checkStackHealth(stack, serviceName);
+      starting = check.starting === true || (starting && check.healthy);
       if (check.healthy) {
         consecutiveHealthy += 1;
         if (consecutiveHealthy >= requiredConsecutive) return true;

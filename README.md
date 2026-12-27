@@ -118,7 +118,7 @@ Version 0.1.0, the first public release. It is new: start in watch-only mode, an
 
 **Known gaps:**
 
-- **"Healthy" is only as good as your health check.** For a container without one, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page.
+- **"Healthy" is only as good as your health check.** For a container without one, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page. An app that Docker still calls "starting" gets up to 30 minutes.
 - **The app is offline while its backup runs.** Seconds for a small app; as long as the copy takes for a large folder. A database saved by a dump stays up, and so does a stack that serves the host's DNS, such as Pi-hole.
 - **Protected data in system folders is not guarded.** A protected stack that keeps data under `/etc`, `/tmp` or `/run` (for example `/etc/pihole`) gets no protection for that folder.
 - **Changes made outside Quietus are not controlled by it.** Don't run Watchtower on the same stacks.
