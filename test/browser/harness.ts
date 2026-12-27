@@ -272,6 +272,10 @@ export async function seriousA11y(page: Page): Promise<Array<{ id: string; impac
   await page.addScriptTag({ path: path.join(process.cwd(), 'node_modules', 'axe-core', 'axe.min.js') });
   return page.evaluate(async () => {
     const axe: { run(): Promise<{ violations: Array<{ id: string; impact: string | null; help: string; nodes: Array<{ target: unknown[] }> }> }> } = Reflect.get(globalThis, 'axe');
+    // A button that has just become usable is still fading in, and axe would read the half-faded colour.
+    await Promise.all(
+      document.getAnimations().filter((x) => x.playState === 'running' && x.effect?.getComputedTiming().endTime !== Infinity).map((x) => x.finished.catch(() => undefined)),
+    );
     return (await axe.run()).violations
       .filter((v) => v.impact === 'critical' || v.impact === 'serious')
       .map((v) => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, targets: v.nodes.slice(0, 4).map((n) => String(n.target.join(' '))) }));

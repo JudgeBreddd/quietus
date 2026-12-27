@@ -2717,6 +2717,7 @@ for (const w of WIDTHS) {
         assert.equal(await page.getByLabel('Weekly summary').getAttribute('aria-checked'), 'true');
         await page.getByTestId('alert-gotify').getByText(/Failed: The server answered 401/).waitFor({ timeout: 4000 });
         assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        await page.getByRole('button', { name: 'Turn on alerts', disabled: false }).waitFor({ timeout: 4000 });
         assert.deepEqual(await seriousA11y(page), []);
         await card.scrollIntoViewIfNeeded();
         await shot(page, 'alert-channels', w);
