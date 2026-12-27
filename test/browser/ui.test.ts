@@ -36,6 +36,12 @@ after(async () => {
   await browser?.close();
 });
 
+/** On a phone the Stacks tools and filters are folded; wider screens have no fold. */
+async function openTools(page: Page): Promise<void> {
+  const fold = page.getByRole('button', { name: /^Tools & filters/ });
+  if ((await fold.isVisible()) && (await fold.getAttribute('aria-expanded')) === 'false') await fold.click();
+}
+
 async function openStack(page: Page, name: string): Promise<void> {
   await page.getByRole('button', { name: 'Stacks', exact: true }).click();
   await page.getByPlaceholder('Filter stacks by name...').fill(name);
@@ -261,6 +267,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         await page.getByRole('button', { name: 'unassigned', exact: true }).first().click();
         await openStack(page, 'stack-17');
         assert.equal(s.db.getStack('stack-17')?.tier, 'unassigned');
@@ -485,6 +492,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         await page.getByRole('button', { name: 'Bulk Policy' }).click();
         const dialog = page.getByRole('dialog', { name: /Bulk Stack Policy/ });
         await dialog.waitFor();
@@ -549,6 +557,7 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
         for (const round of [1, 2]) {
           await context.clearCookies();
+          await openTools(page);
           await page.getByRole('button', { name: 'Sync Docker Now' }).click();
           const notice = page.getByTestId('session-ended');
           await notice.waitFor({ timeout: 8000 });
@@ -578,6 +587,7 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await page.route('**/api/stacks/sync', (route) => route.fulfill({ status: 500, json: { error: 'Docker did not answer' } }));
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         await page.getByRole('button', { name: 'Sync Docker Now' }).click();
         await page.getByText('Docker did not answer').first().waitFor({ timeout: 8000 });
         assert.equal(await page.getByRole('button', { name: 'Sync Docker Now' }).isDisabled(), false, 'the sync button works again');
@@ -737,6 +747,31 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('the saved note with its Undo survives a newer refresh that overtakes the save\'s own', async () => {
+      const fresh = await startServer();
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        await page.goto(fresh.url);
+        await openStack(page, 'stack-32');
+        // every stack list answers late, so a second refresh can start while the save still waits for its own
+        await page.route('**/api/stacks', async (route) => {
+          await new Promise((done) => setTimeout(done, 600));
+          await route.continue();
+        });
+        const own = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().endsWith('/stack-32'));
+        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await own;
+        await page.waitForTimeout(200);
+        await page.evaluate(() => fetch('/api/stacks/stack-28', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tier: 'pinned' }), credentials: 'include' }));
+        await page.getByTestId('undo-apiTier').waitFor({ timeout: 5000 });
+        await page.waitForTimeout(1000);
+        assert.equal(await page.getByTestId('undo-apiTier').count(), 1, 'the note stays');
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
     it('Undo that raises the agent level asks first; Cancel keeps the lower level and the note', async () => {
       const fresh = await startServer();
       const { page, context } = await openPage(browser, fresh, w);
@@ -806,6 +841,7 @@ for (const w of WIDTHS) {
         await context.clearCookies();
         // the page may notice by itself (its event stream) before the click; either way the notice must appear
         await page.getByRole('button', { name: 'Stacks', exact: true }).click({ timeout: 3000 }).catch(() => undefined);
+        await openTools(page);
         await page.getByRole('button', { name: 'Sync Docker Now' }).click({ timeout: 3000 }).catch(() => undefined);
         await page.getByTestId('session-ended').waitFor({ timeout: 8000 });
         await page.getByLabel('Username').fill(ADMIN.username);
@@ -887,6 +923,7 @@ for (const w of WIDTHS) {
         assert.ok(s.db.listTemplates().some((t) => t.id === template.id), 'the template is still there');
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await openTools(page);
         await page.getByRole('button', { name: 'Label Macros' }).click();
         await page.getByRole('button', { name: `Delete macro ${macro.name}` }).click();
         const askM = page.getByRole('dialog', { name: /^Delete macro/ });
@@ -1009,6 +1046,7 @@ for (const w of WIDTHS) {
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'detached' });
 
+        await openTools(page);
         await page.getByRole('button', { name: 'Host Images' }).click();
         await page.getByRole('button', { name: /^Dangling/ }).click();
         await page.getByRole('button', { name: /^Delete All Dangling/ }).click();
@@ -1023,6 +1061,7 @@ for (const w of WIDTHS) {
         await page.getByRole('dialog').waitFor({ state: 'detached' });
 
         // Orphan volumes: Cancel removes nothing; Delete removes the one asked for and the list reloads without it.
+        await openTools(page);
         await page.getByRole('button', { name: 'Orphan Volumes' }).click();
         await page.getByRole('button', { name: /^Delete All \(2\)/ }).click();
         const askVolumes = page.getByRole('dialog', { name: /Delete all 2 orphan volumes/ });
@@ -1117,18 +1156,19 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'Overview', exact: true }).click();
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
         await look('new-stack', /Create New Compose Stack/, () => page.getByRole('button', { name: 'New Stack' }).click());
-        await look('host-images', /Host Docker Images/, () => page.getByRole('button', { name: 'Host Images' }).click());
-        await look('orphan-volumes', /Orphan Volumes \(2\)/, () => page.getByRole('button', { name: 'Orphan Volumes' }).click());
-        await look('label-macros', /Compose Label Macros/, () => page.getByRole('button', { name: 'Label Macros' }).click());
+        await look('host-images', /Host Docker Images/, async () => (await openTools(page), page.getByRole('button', { name: 'Host Images' }).click()));
+        await look('orphan-volumes', /Orphan Volumes \(2\)/, async () => (await openTools(page), page.getByRole('button', { name: 'Orphan Volumes' }).click()));
+        await look('label-macros', /Compose Label Macros/, async () => (await openTools(page), page.getByRole('button', { name: 'Label Macros' }).click()));
         await page.getByRole('button', { name: 'New Stack' }).click();
         await look('confirm-template', /^Delete template/, () => page.getByTitle('Delete custom template').first().click());
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await openTools(page);
         await page.getByRole('button', { name: 'Label Macros' }).click();
         await look('confirm-macro', /^Delete macro/, () => page.getByRole('button', { name: /^Delete macro/ }).first().click());
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'detached' });
-        await look('bulk-policy', /Bulk Stack Policy/, () => page.getByRole('button', { name: 'Bulk Policy' }).click());
+        await look('bulk-policy', /Bulk Stack Policy/, async () => (await openTools(page), page.getByRole('button', { name: 'Bulk Policy' }).click()));
         await openStack(page, 'stack-16');
         await look('purge', /Purge Stack: stack-16/, () => page.getByRole('button', { name: 'Purge...' }).click());
         await look('confirm-stop', /^Stop stack-16/, () => page.getByRole('group', { name: 'Dangerous actions' }).getByRole('button', { name: 'Stop', exact: true }).click());
@@ -1150,6 +1190,7 @@ for (const w of WIDTHS) {
         await look('confirm-tier', /auto-all/, () => page.getByRole('button', { name: 'auto-all', exact: true }).last().click());
         await look('confirm-agent-level', /agent level/i, () => page.getByRole('button', { name: 'L3', exact: true }).click());
         await closeSheet();
+        await openTools(page);
         await page.getByRole('button', { name: 'Bulk Policy' }).click();
         const bulk = page.getByRole('dialog', { name: /Bulk Stack Policy/ });
         await bulk.waitFor();
@@ -1390,6 +1431,72 @@ for (const w of SMALL_WIDTHS) {
       await s?.close();
     });
 
+    it('phone: the first stack is on the first screen, the tools and filters fold behind one button, and a filter left on is counted', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      try {
+        await page.goto(s.url);
+        await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        const fold = page.getByRole('button', { name: /^Tools & filters/ });
+        const bulk = page.getByRole('button', { name: 'Bulk Policy' });
+        const pinned = page.getByRole('button', { name: 'pinned', exact: true });
+        await page.getByRole('button', { name: 'New Stack' }).waitFor();
+        if (w.width >= 640) {
+          assert.equal(await fold.isVisible(), false, 'no fold on a wider screen');
+          assert.ok((await bulk.isVisible()) && (await pinned.isVisible()));
+          return;
+        }
+        assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+        assert.equal(await bulk.isVisible(), false);
+        assert.equal(await pinned.isVisible(), false);
+        const row = await page.getByTitle('loose-1', { exact: true }).first().boundingBox();
+        assert.ok(row && row.y + row.height < w.height, `the first stack is at ${row?.y}px of ${w.height}`);
+        await shot(page, 'phone-stacks-folded', w);
+        await fold.click();
+        assert.ok(await bulk.isVisible());
+        await pinned.click();
+        await shot(page, 'phone-stacks-open', w);
+        await fold.click();
+        assert.equal(await pinned.isVisible(), false);
+        assert.match(await fold.innerText(), /\(1 on\)/, 'a hidden filter is still named');
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('phone: every menu button shows its name, on one row, and the page names its icon and manifest', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      try {
+        await page.goto(s.url);
+        const nav = page.getByRole('navigation', { name: 'Main' });
+        await nav.waitFor();
+        const names = ['Overview', 'Stacks', 'Queue', 'Agents', 'Settings', 'Docs'];
+        const tops = new Set<number>();
+        for (const n of names) {
+          const label = nav.getByText(n, { exact: true }).locator('visible=true');
+          assert.equal(await label.count(), 1, n);
+          tops.add(Math.round((await label.boundingBox())!.y));
+        }
+        assert.equal(tops.size, 1, `one row: ${[...tops]}`);
+        const files = await page.evaluate(async () => {
+          const manifest = document.querySelector<HTMLLinkElement>('link[rel=manifest]')!.href;
+          const m = (await (await fetch(manifest)).json()) as { display: string; start_url: string; icons: Array<{ src: string; sizes: string }> };
+          const sizes = [];
+          for (const src of [...m.icons.map((i) => i.src), document.querySelector<HTMLLinkElement>('link[rel=apple-touch-icon]')!.href]) {
+            const img = new Image();
+            img.src = src;
+            await img.decode();
+            sizes.push(img.naturalWidth);
+          }
+          return { display: m.display, start: m.start_url, sizes, bar: document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!.content, body: getComputedStyle(document.body).backgroundColor };
+        });
+        assert.deepEqual([files.display, files.start, files.sizes], ['standalone', '/', [192, 512, 512, 180]]);
+        assert.equal(files.bar, files.body, 'the status bar takes the page colour');
+        await shot(page, 'phone-nav', w);
+      } finally {
+        await context.close();
+      }
+    });
+
     it('X06: no element is wider than the screen on any view, and the nav is a top bar', async () => {
       const { page, context, errors } = await openPage(browser, s, w);
       const problems: string[] = [];
@@ -1496,6 +1603,7 @@ for (const w of SMALL_WIDTHS) {
           ['Label Macros', /Compose Label Macros/],
           ['Bulk Policy', /Bulk Stack Policy/],
         ] as const) {
+          if (open !== 'New Stack') await openTools(page);
           await page.getByRole('button', { name: open }).click();
           await page.getByRole('dialog', { name: title }).waitFor();
           await page.waitForTimeout(300);
@@ -1622,7 +1730,9 @@ for (const w of WIDTHS) {
           });
         }
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         assert.equal(await page.getByRole('button', { name: 'all', exact: true, pressed: true }).count(), 1, 'the tier filter all is pressed');
+        await openTools(page);
         await page.getByRole('button', { name: 'auto-all', exact: true }).first().click();
         assert.equal(await page.getByRole('button', { name: 'auto-all', exact: true, pressed: true }).count(), 1, 'the chosen tier filter is pressed');
         assert.equal(await page.getByRole('button', { name: 'all', exact: true, pressed: false }).count(), 1, 'all is no longer pressed');
@@ -1662,6 +1772,7 @@ for (const w of WIDTHS) {
         await page.getByRole('dialog').waitFor({ state: 'detached' });
         await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'stack-16', null, { timeout: 3000 });
         await page.getByPlaceholder('Filter stacks by name...').fill('');
+        await openTools(page);
         await page.getByRole('button', { name: 'Sync Docker Now' }).click();
         await page.getByRole('status').filter({ hasText: 'Synced with Docker' }).waitFor({ timeout: 6000 });
       } finally {
@@ -2038,6 +2149,7 @@ for (const w of WIDTHS) {
         await page.goto(fresh.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).waitFor();
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         const listed = await page.getByText(/^issue \(\d+\)$/).first().innerText();
         const n = Number(/\((\d+)\)/.exec(listed)?.[1]);
         assert.ok(n >= 1, `the Stacks list shows an issue (${listed})`);
@@ -2090,6 +2202,7 @@ for (const w of WIDTHS) {
         assert.match(await loose.innerText(), /loose-2/);
         assert.match(await page.getByRole('button', { name: /^Fleet Health/ }).first().innerText(), /0 need attention/);
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await openTools(page);
         await page.getByText(/^issue \(\d+\)$/).first().waitFor();
         assert.equal(await page.getByText(/^issue \(\d+\)$/).first().innerText(), 'issue (0)');
         await page.getByPlaceholder(/Filter stacks/).fill('loose-2');
@@ -2944,6 +3057,7 @@ for (const w of WIDTHS) {
         await page.goto(fresh.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
         const count = async (label: string) => Number(/\((\d+)\)/.exec(await page.getByRole('button', { name: new RegExp(`^${label} \\(\\d+\\)$`) }).innerText())?.[1]);
+        await openTools(page);
         assert.equal(await count('loose'), 1, 'only loose-2 is loose now');
         await page.getByPlaceholder(/Filter stacks/).fill('loose-1');
         const row = page.getByRole('row').filter({ hasText: 'loose-1' });

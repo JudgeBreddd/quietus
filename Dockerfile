@@ -8,6 +8,7 @@ RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json tsconfig.server.json vite.config.ts components.json index.html ./
 COPY src ./src
+COPY public ./public
 COPY scripts ./scripts
 
 RUN pnpm run build

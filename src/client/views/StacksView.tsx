@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, HardDrive, Layers, Plus, RefreshCw, Tag, Wrench } from 'lucide-react';
+import { ArrowLeft, HardDrive, Layers, Plus, RefreshCw, SlidersHorizontal, Tag, Wrench } from 'lucide-react';
 import type { FleetStatsSnapshot, LabelRule, PendingUpdate, QueueItem, StackRecord } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
@@ -37,6 +37,9 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
   const [sortBy, setSortBy] = useState<SortBy>('name');
   const [filterTag, setFilterTag] = useState<string>('all');
   const [filterLabel, setFilterLabel] = useState<string>('all');
+  /** Phone only: the tools and filters fold behind one button, so the list is on the first screen. Wider screens always show them. */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const activeFilters = [filterTier, filterStatus, filterTag, filterLabel].filter((f) => f !== 'all').length;
   const [newStackOpen, setNewStackOpen] = useState(false);
   const [hostImagesOpen, setHostImagesOpen] = useState(false);
   const [orphanVolumesOpen, setOrphanVolumesOpen] = useState(false);
@@ -248,6 +251,11 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
             <Plus className="h-3.5 w-3.5" />
             New Stack
           </Button>
+          <Button variant="outline" size="sm" className="sm:hidden" aria-expanded={moreOpen} onClick={() => setMoreOpen((o) => !o)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Tools & filters{activeFilters > 0 ? ` (${activeFilters} on)` : ''}
+          </Button>
+          <div className={`contents ${moreOpen ? '' : 'max-sm:hidden'}`}>
           <Button variant="outline" size="sm" onClick={() => setHostImagesOpen(true)}>
             <Layers className="h-3.5 w-3.5" />
             Host Images
@@ -285,10 +293,12 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
             <Wrench className="h-3.5 w-3.5" />
             Bulk Policy
           </Button>
+          </div>
         </div>
       </div>
 
       <StackFilterBar
+        folded={!moreOpen}
         search={search}
         setSearch={setSearch}
         filterTier={filterTier}

@@ -23,6 +23,16 @@ export function mountClient(app: Hono, dist: string): void {
     serveStatic({ root }),
   );
   app.all('/assets/*', (c) => c.text('Not found', 404));
+  // The home-screen icons and web manifest (public/app). Their names have no hash, so a browser asks again after a day.
+  app.use(
+    '/app/*',
+    async (c, next) => {
+      await next();
+      if (c.res.status === 200) c.header('Cache-Control', 'public, max-age=86400');
+    },
+    serveStatic({ root }),
+  );
+  app.all('/app/*', (c) => c.text('Not found', 404));
   app.get('*', compress(), (c) => {
     c.header('Cache-Control', 'no-cache');
     return c.html(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'));

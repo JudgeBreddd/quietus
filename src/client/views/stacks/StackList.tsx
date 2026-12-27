@@ -12,6 +12,8 @@ export type SortBy = 'name' | 'issues' | 'ram' | 'cpu';
 
 /** Search, tier, status, sort, label and tag filters above the list. */
 export function StackFilterBar(props: {
+  /** On a phone, show the search only. */
+  folded: boolean;
   search: string;
   setSearch: (v: string) => void;
   filterTier: string;
@@ -28,7 +30,8 @@ export function StackFilterBar(props: {
   allTags: string[];
   allDetectedLabels: string[];
 }) {
-  const { search, setSearch, filterTier, setFilterTier, filterStatus, setFilterStatus, sortBy, setSortBy, filterTag, setFilterTag, filterLabel, setFilterLabel, statusCounts, allTags, allDetectedLabels } = props;
+  const { folded, search, setSearch, filterTier, setFilterTier, filterStatus, setFilterStatus, sortBy, setSortBy, filterTag, setFilterTag, filterLabel, setFilterLabel, statusCounts, allTags, allDetectedLabels } = props;
+  const fold = folded ? 'max-sm:hidden' : '';
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -51,13 +54,15 @@ export function StackFilterBar(props: {
             </button>
           )}
         </div>
+        <div className={`contents ${fold}`}>
         {['all', ...TIERS].map((t) => (
           <Button key={t} size="sm" variant={filterTier === t ? 'default' : 'outline'} aria-pressed={filterTier === t} onClick={() => setFilterTier(t)}>
             {t}
           </Button>
         ))}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${fold}`}>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground">Status:</span>
           <Button size="sm" variant={filterStatus === 'all' ? 'secondary' : 'ghost'} aria-pressed={filterStatus === 'all'} onClick={() => setFilterStatus('all')}>
@@ -95,7 +100,7 @@ export function StackFilterBar(props: {
         </div>
       </div>
       {(allTags.length > 0 || allDetectedLabels.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${fold}`}>
           {allDetectedLabels.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-muted-foreground">Detected labels:</span>
