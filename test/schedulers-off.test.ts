@@ -173,8 +173,8 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
     assert.deepEqual(withInterval, ['background.ts', 'backups.ts', 'monitor.ts', 'queue.ts', 'updater.ts']);
     // A setTimeout (or setImmediate, or node:timers) that calls itself again is a timer too. Every use is counted
     // per file: a new one fails here, so it is looked at before it is added to this list. Today's uses: the three
-    // delayed first runs in background.ts; a kill timer (backups.ts, rehearsal/helper.ts, and docker.ts: R17's dump time limit); a socket timeout
-    // (rehearsal/proxy.ts); waits inside one request or one job (registry, shadow, updater, rehearsal/runner, and
+    // delayed first runs in background.ts; a kill timer (dump-files.ts, backup-proof.ts, rehearsal/helper.ts, and docker.ts: R17's dump time limit); a socket timeout
+    // (rehearsal/proxy.ts); waits inside one request or one job (backup-proof, registry, shadow, updater, rehearsal/runner, and
     // notify's wait between the attempts of one alert, R26; push's hold and retries for one alert, U08; auth's slow-down inside one failed login, R20 round 1).
     const oneShot = Object.fromEntries(
       files.map((f): [string, number] => [f, (read(f).match(/\bset(Timeout|Immediate)\(|node:timers/g) ?? []).length]).filter(([, n]) => n > 0),
@@ -182,8 +182,9 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
     assert.deepEqual(oneShot, {
       'auth.ts': 1,
       'background.ts': 3,
-      'backups.ts': 1,
+      'backup-proof.ts': 2,
       'docker.ts': 1,
+      'dump-files.ts': 1,
       'notify.ts': 1,
       'push.ts': 1,
       'registry.ts': 1,
@@ -229,9 +230,15 @@ describe('helper containers carry their owner (P15-0 review)', () => {
     const docker = new CliDocker('aaa mine\nbbb other-quietus\nccc \nddd mine\n');
     assert.equal(await docker.removeRestoreHelpers('mine'), 3);
     assert.deepEqual(docker.calls, [
-      ['ps', '-a', '--filter', 'label=quietus.helper', '--format', '{{.ID}} {{.Label "quietus.helper.owner"}}'],
+      ['ps', '-a', '--filter', 'label=quietus.helper', '--format', '{{.ID}} {{.Label "quietus.helper.owner"}} {{.Label "quietus.helper"}}'],
       ['rm', '-f', 'aaa', 'ccc', 'ddd'],
     ]);
+  });
+
+  it("a backup's throwaway database goes with its volume; no other helper's volume is touched", async () => {
+    const docker = new CliDocker('aaa mine measure\nbbb other-quietus proof\nccc  proof\nddd mine proof\n');
+    assert.equal(await docker.removeRestoreHelpers('mine'), 3);
+    assert.deepEqual(docker.calls.slice(1), [['rm', '-f', 'aaa'], ['rm', '-f', '-v', 'ccc', 'ddd']]);
   });
 
   it('only helpers of another Quietus: nothing is removed', async () => {
@@ -250,7 +257,7 @@ describe('helper containers carry their owner (P15-0 review)', () => {
   });
 
   it('every place that starts a helper gives it the owner label', () => {
-    for (const f of ['docker.ts', 'backups.ts']) {
+    for (const f of ['docker.ts', 'backups.ts', 'backup-proof.ts']) {
       const runs = fs.readFileSync(path.resolve('src/server', f), 'utf8').split('\n').filter((l) => /quietus\.helper=|RESTORE_HELPER_LABEL,/.test(l) && l.includes("'run'"));
       assert.ok(runs.length > 0, f);
       for (const l of runs) assert.ok(l.includes("'--label', helperOwnerLabel()"), `${f}: ${l.trim()}`);

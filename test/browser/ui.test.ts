@@ -2836,6 +2836,53 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('U03: a backup says what came of trying it out, a bad one stands out, and the switch saves', async () => {
+      const fresh = await startServer();
+      const base = { stackName: 'stack-05', driver: 'postgres' as const, backend: 'zstd' as const, location: '/backups/stack-05/x/manifest.json', sizeBytes: 4_200_000, verified: true };
+      const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+      fresh.db.addBackup({ ...base, id: 'u03-ok', fromTag: '16.4', createdAt: at(1), proof: { state: 'restored', at: at(1), detail: '2 databases loaded, 48 tables; 1 folder unpacked (312 files and folders)' } });
+      fresh.db.addBackup({ ...base, id: 'u03-not', fromTag: '16.3', createdAt: at(4), proof: { state: 'not-tried', at: at(4), detail: "too little free space on Docker's disk to load the dump into a copy" } });
+      fresh.db.addBackup({ ...base, id: 'u03-bad', fromTag: '16.2', createdAt: at(9), proof: { state: 'failed', at: at(2), detail: 'db-1.pgdump.zst cannot be read back, so it is damaged or cut short' } });
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        await page.goto(fresh.url);
+        await page.getByText('Backup Snapshots').first().click();
+        const list = page.getByRole('dialog', { name: 'Stored Backup Snapshots' });
+        const bad = list.getByText(/^Could not be restored when tried 2d ago: db-1/);
+        await bad.waitFor({ timeout: 4000 });
+        await list.getByText(/^Restored in a throwaway copy 1d ago: 2 databases loaded, 48 tables/).waitFor();
+        const quiet = list.getByText(/^Could not be tried out 4d ago/);
+        const color = (l: typeof bad) => l.evaluate((el) => getComputedStyle(el).color);
+        assert.notEqual(await color(bad), await color(quiet), 'the failed one looks like the others');
+        assert.deepEqual(await seriousA11y(page), []);
+        await shot(page, 'proof-overview', w);
+        await page.keyboard.press('Escape');
+
+        await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await page.getByPlaceholder('Filter stacks by name...').fill('stack-05');
+        await page.getByTitle('stack-05', { exact: true }).first().click();
+        const sheet = page.getByRole('dialog', { name: 'stack-05', exact: true });
+        await sheet.getByText(/^Could not be restored when tried/).scrollIntoViewIfNeeded();
+        assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        assert.deepEqual(await seriousA11y(page), []);
+        await shot(page, 'proof-stack', w);
+        await page.keyboard.press('Escape');
+
+        await goTo(page, 'Settings');
+        const sw = page.getByRole('switch', { name: 'Try out every backup' });
+        assert.equal(await sw.getAttribute('aria-checked'), 'true', 'on by default');
+        await sw.click();
+        await page.getByRole('status').filter({ hasText: /^Saved$/ }).first().waitFor({ timeout: 4000 });
+        assert.equal(fresh.db.getSettings().proveBackups, false);
+        await sw.scrollIntoViewIfNeeded();
+        assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        await shot(page, 'proof-setting', w);
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
     it('U07: a field a compose label sets says so and is off; a label mistake is shown; protected can still be switched', async () => {
       const fresh = await startServer();
       const labels = { 'quietus.tier': 'auto-minr', 'quietus.tags': 'media,window:02-05', 'quietus.backup': 'daily-03', 'quietus.probe': 'http://192.0.2.10:8080/health' };

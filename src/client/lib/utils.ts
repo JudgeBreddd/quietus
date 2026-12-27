@@ -38,6 +38,13 @@ export function backupNotes(b: BackupRecord): string[] {
   ];
 }
 
+/** U03: what came of restoring the backup in a throwaway copy; null when it was never tried. */
+export function proofNote(b: BackupRecord): { text: string; failed: boolean } | null {
+  if (!b.proof) return null;
+  const said = { restored: 'Restored in a throwaway copy', failed: 'Could not be restored when tried', 'not-tried': 'Could not be tried out' }[b.proof.state];
+  return { text: `${said} ${formatRelative(b.proof.at)}: ${b.proof.detail}`, failed: b.proof.state === 'failed' };
+}
+
 export function formatRelative(iso: string | null): string {
   if (!iso) return '-';
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));

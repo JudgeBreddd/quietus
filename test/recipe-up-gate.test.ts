@@ -367,11 +367,13 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     const runs = Object.fromEntries(files.filter((f) => RUN.test(code(f))).sort().map((f) => [f, runLines(f).length]));
     // docker.ts: C05 round 5's protected-guard host check (resolveOnHost) and R07's read-only mount reader (mountReader),
     // both Quietus's own image.
-    assert.deepEqual(runs, { 'server/backups.ts': 1, 'server/docker.ts': 2, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
+    // backup-proof.ts: U03's throwaway database a backup is loaded into, with no network.
+    assert.deepEqual(runs, { 'server/backup-proof.ts': 1, 'server/backups.ts': 1, 'server/docker.ts': 2, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
     for (const f of Object.keys(runs)) for (const l of runLines(f)) assert.doesNotMatch(l, /compose/, `${f}: ${l}`);
     const dockerRuns = runLines('server/docker.ts');
     assert.equal(dockerRuns.filter((l) => /'run', '--rm', '--name', name, '--label', 'quietus\.helper=resolve'/.test(l)).length, 1, dockerRuns.join('\n'));
     assert.equal(dockerRuns.filter((l) => /'--label', `quietus\.helper=\$\{role\}`, '--network', 'none'/.test(l)).length, 1, dockerRuns.join('\n'));
+    assert.match(runLines('server/backup-proof.ts')[0] ?? '', /'--label', 'quietus\.helper=proof', .*'--network', 'none'/);
     assert.match(runLines('server/backups.ts')[0] ?? '', /'--label', RESTORE_HELPER_LABEL, .*'--network', 'none'/);
     // C01-ui P3-7: a whole command in one string or template ("docker compose run ...", `docker run ${x}`) is caught
     // too. Only two strings say run near docker/compose, both prose: the agent's instruction text and a refusal message.

@@ -38,7 +38,26 @@ If Quietus itself is stopped mid-backup, it starts those containers again at its
 - An update waits while the backup disk has less than twice the size of the stack's last backup free (1 GB when there is none). Quietus tells you once and starts the update by itself when there is room.
 - Free space is checked again, against the measured folders, before anything is stopped. The check counts this one backup only, not other updates running at the same time, and not a Restic repository on another disk.
 
-"Verified" means read back in full. It does not mean the dump was loaded into a second database.
+"Verified" means read back in full.
+
+### Every backup is tried out
+
+Reading a backup back does not prove it restores. So Quietus also restores each new one in a throwaway copy, and tries the newest backup of every stack again once a week:
+
+- **A database dump** is loaded into a new container of the same image, with no network and none of the stack's folders. Its tables are counted against the dump.
+- **A folder archive** is unpacked into an empty folder, and every file in it is looked for.
+
+Your stack is not touched, the app is not offline for it, and the copy is removed afterwards. The backup's row says what came of it:
+
+| It says | It means |
+|---|---|
+| Restored in a throwaway copy | The backup restores |
+| Could not be restored when tried | The backup is bad. A new one is not kept, and the update does not start. For one from the shelf you get an alert; take a new backup |
+| Could not be tried out | The try itself could not run or tell, and the row says why. The backup was still read back in full, and updates go ahead |
+
+A try needs free space: the unpacked size of a folder where backups are written, and three times the size of the dump on Docker's disk, with 1 GB to spare. It stops after 15 minutes for a new backup and an hour for the weekly one. A database that only starts with its own config file or extensions can't be tried out.
+
+Backups made by your own command are not tried out. Turn this off in Settings → Backups & Retention → Try out every backup.
 
 ## Large folders
 

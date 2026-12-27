@@ -311,6 +311,10 @@ export function mysqlRestoreCommand(): string[] {
   return ['sh', '-c', `${MYSQL_CREDS}exec ${MYSQL_CLIENT} -u"$U"`];
 }
 
+/** Counts the user tables of the Postgres database it runs in. */
+export const PG_TABLE_COUNT =
+  "select count(*) from pg_class c join pg_namespace s on s.oid = c.relnamespace where c.relkind in ('r','p') and s.nspname not in ('pg_catalog','information_schema') and not exists (select 1 from pg_depend e where e.classid = 'pg_class'::regclass and e.objid = c.oid and e.deptype = 'e')";
+
 /**
  * Run in the live and the copy's database for checkLoad: prints the number of user tables, or fails (never a made-up
  * 0). Postgres leaves out extension members (pg_depend deptype
@@ -321,12 +325,12 @@ export function tableCountCommand(engine: DbEngine): string[] {
     ? [
         'sh', '-c',
         `dbs=$(psql -U ${PG_USER} -d postgres -Atc "select datname from pg_database where datallowconn and not datistemplate") || exit 1; n=0; ` +
-          `for d in $dbs; do c=$(psql -U ${PG_USER} -d "$d" -Atc "select count(*) from pg_class c join pg_namespace s on s.oid = c.relnamespace where c.relkind in ('r','p') and s.nspname not in ('pg_catalog','information_schema') and not exists (select 1 from pg_depend e where e.classid = 'pg_class'::regclass and e.objid = c.oid and e.deptype = 'e')") || exit 1; n=$((n + c)); done; ` +
+          `for d in $dbs; do c=$(psql -U ${PG_USER} -d "$d" -Atc "${PG_TABLE_COUNT}") || exit 1; n=$((n + c)); done; ` +
           'echo "$n"',
       ]
     : [
         'sh', '-c',
-        `${MYSQL_CREDS}$(command -v mariadb || command -v mysql) -N -u"$U" -e "select count(*) from information_schema.tables where table_type='BASE TABLE' and table_schema not in ('mysql','information_schema','performance_schema','sys')"`,
+        `${MYSQL_CREDS}$(command -v mariadb || command -v mysql) -N -u"$U" -e "select count(*) from information_schema.tables where table_type in ('BASE TABLE','SYSTEM VERSIONED') and table_schema not in ('mysql','information_schema','performance_schema','sys')"`,
       ];
 }
 
@@ -337,8 +341,11 @@ export async function scanDump(lines: AsyncIterable<string> | Iterable<string>, 
   let tables = 0;
   let complete = false;
   let db = '';
+  let body = false; // inside a stored routine, whose own CREATE TABLE lines make no table at load
   for await (const line of lines) {
     if (engine === 'mysql') {
+      if (line.startsWith('DELIMITER ')) body = line !== 'DELIMITER ;';
+      if (body) continue;
       const use = /^USE `(.+)`;/.exec(line);
       if (use) db = use[1] ?? '';
       if (/^CREATE TABLE /.test(line) && !MYSQL_SYSTEM_DBS.has(db)) tables++;

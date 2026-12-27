@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { BackupManager } from '../src/server/backups.js';
 import { createStackOnDisk } from '../src/server/compose.js';
 import { QuietusDB } from '../src/server/db.js';
+import { without } from '../src/server/dump-files.js';
 import { StackUpdater } from '../src/server/updater.js';
 import { FakeDocker } from './helpers/fake-docker.js';
 import { makeContainer } from './helpers/make-stack.js';
@@ -185,6 +186,30 @@ describe('R17: restore', () => {
     await h.mgr.restoreBackup(h.stack(), rec.id);
     assert.match(h.calls()[0] ?? '', /^docker exec -i s-db sh -c /);
     assert.equal(h.fed(1), MYSQL);
+  });
+
+  // Found by check-backup-proof.sh: MySQL 8 answers "Access to system schema 'mysql' is rejected", and nothing was restored.
+  it('mysql: a dump of every database loads without the line that drops the server\'s own; every other drop stays', async (t) => {
+    const drop = (name: string) => `/*!40000 DROP DATABASE IF EXISTS \`${name}\`*/;\n`;
+    const dump = (own: string) => `-- MySQL dump\n${own}\nUSE \`mysql\`;\n${drop('shop')}${MYSQL}`;
+    const h = setup(t, 'mysql', () => dump(drop('mysql')));
+    const rec = await h.mgr.createBackup(h.stack(), '1.0');
+    assert.ok(rec);
+    await h.mgr.restoreBackup(h.stack(), rec.id);
+    assert.equal(h.fed(1), dump('\n').replace('dump\n\n', 'dump\n'));
+  });
+
+  it('the text is found wherever two chunks split it, and binary bytes come through as they are', async () => {
+    const bytes = (...parts: Array<string | number[]>) => Buffer.concat(parts.map((p) => Buffer.from(p as string)));
+    const all = bytes([0xff, 0, 0xfe, 13, 10], '<cut>', [0xc3], '<cu<cut>', [0xa9, 0x85], '<cu');
+    for (let size = 1; size <= all.length; size++) {
+      const chunks = async function* () {
+        for (let i = 0; i < all.length; i += size) yield all.subarray(i, i + size);
+      };
+      const got: Buffer[] = [];
+      for await (const b of without(chunks(), '<cut>')) got.push(b);
+      assert.deepEqual(Buffer.concat(got), bytes([0xff, 0, 0xfe, 13, 10], [0xc3], '<cu', [0xa9, 0x85], '<cu'), `chunks of ${size}`);
+    }
   });
 
   for (const name of ['dump.sql', 'dump.sql.zst']) {

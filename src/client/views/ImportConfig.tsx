@@ -13,6 +13,7 @@ const LABELS: Record<string, string> = {
   defaultRetentionCount: 'Keep last N backups',
   restoreTimeoutMin: 'Restore time limit (minutes)',
   backupMountMaxGb: 'Largest folder to back up (GB)',
+  proveBackups: 'Try out every backup',
   restoreAllowedReaders: 'Allowed read-only readers',
   trustedWriters: 'Trusted writers',
   resticRepo: 'Restic repo path',

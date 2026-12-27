@@ -132,6 +132,7 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   restoreAllowedReaders: texts,
   trustedWriters: z.array(trustedWriter),
   backupMountMaxGb: amount,
+  proveBackups: z.boolean(),
   floatingTags: texts,
   defaultStartupGraceSec: amount,
   defaultFailureThreshold: amount,

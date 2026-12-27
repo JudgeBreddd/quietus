@@ -69,7 +69,7 @@ function fakeDockerBin(t: TestContext, dir: string) {
     path.join(bin, 'zstd'),
     [
       '#!/bin/sh',
-      'case " $* " in *" -d"*) exec gzip -dc ;; esac',
+      'case " $* " in *" -d"*) for f; do :; done; [ -f "$f" ] && exec gzip -dc < "$f"; exec gzip -dc ;; esac',
       'out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out=$2; shift; done',
       'if [ -n "$out" ]; then exec gzip -c > "$out"; fi',
       'exec gzip -c',
