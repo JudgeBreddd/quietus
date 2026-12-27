@@ -40,6 +40,7 @@ const backups = new BackupManager(db, docker, cfg.backupsDir);
 backups.noteEveryMountOnce();
 const updater = new StackUpdater(db, docker, backups, cfg.stacksDir, undefined, locks);
 updater.publicUrl = cfg.publicUrl;
+backups.alert = (s, reason) => updater.escalate({ stackName: s.name, tier: s.tier, apiTier: s.apiTier, reason, uiUrl: cfg.publicUrl }, 'backup-failed').catch(() => undefined);
 // Spec a9: before an auto-update the stack's latest recipe decides (stale, unsupported or costly = the owner's call).
 updater.useRecipes({
   store: new RecipeStore(db.sqlite),

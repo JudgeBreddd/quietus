@@ -27,6 +27,7 @@ const WORDS = {
   'update-failed': ['problems', 'An update failed. This stack needs you'],
   'rollback-failed': ['problems', 'A rollback failed. This stack needs you'],
   'no-room': ['problems', 'An update waits: the backup disk is too full'],
+  'backup-failed': ['problems', 'A backup could not be restored. This stack needs you'],
   approval: ['approvals', 'An update waits for your approval'],
   updated: ['successes', 'Updated and healthy'],
   fixed: ['successes', 'Fixed by the agent and healthy again'],

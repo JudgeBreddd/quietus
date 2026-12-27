@@ -28,6 +28,7 @@ import { RehearsalControls } from '@/components/rehearsal-controls';
 import { tierNote, waitsForApproval } from '@/lib/rehearsal';
 import { api } from '@/lib/api';
 import { confirmAction, promptText } from '@/lib/confirm';
+import { ProofNote } from '@/components/ProofNote';
 import { backupNotes, floatingNote, formatBytes, formatRelative, putBackIfUnchanged } from '@/lib/utils';
 import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { LogsDialog } from './LogsDialog';
@@ -1087,6 +1088,7 @@ export function StackDetail(props: {
                     <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border px-2.5 py-1.5 text-xs">
                       <div className="min-w-0">
                         {b.driver} ({b.backend}) · <code>{b.fromTag}</code>
+                        <ProofNote backup={b} />
                         {backupNotes(b).map((n) => (
                           <div key={n} className="break-words text-[0.75rem] text-muted-foreground">
                             {n}

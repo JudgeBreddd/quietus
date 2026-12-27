@@ -1,0 +1,25 @@
+# Live-check fixture for check-backup-proof.sh (U03): mysql:8 with a known root password, so Quietus dumps every database,
+# the server's own accounts too. No network (loopback only). Every object carries quietus-test=1.
+services:
+  db:
+    image: mysql:8
+    network_mode: none
+    stop_grace_period: 5s
+    mem_limit: 768m
+    environment:
+      MYSQL_ROOT_PASSWORD: qtest-prf-mysql-pass
+    healthcheck:
+      # The init server runs with networking off, so a TCP ping answers only once the real server is up.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+    labels:
+      quietus-test: "1"
+    volumes:
+      - data:/var/lib/mysql
+
+volumes:
+  data:
+    labels:
+      quietus-test: "1"

@@ -430,6 +430,17 @@ export function SettingsView(props: {
             <SavedTick state={saved} field="backupMountMaxGb" />
             <p className="text-[0.75rem] text-muted-foreground">A bigger folder stops the backup unless the stack is tagged backup:skip=&lt;path&gt;. 0 = no limit.</p>
           </div>
+          <div className="flex items-start justify-between gap-3 rounded-md border border-border p-3 sm:col-span-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium">Try out every backup</div>
+              <p className="text-xs text-muted-foreground">
+                Restores each new backup in a throwaway copy, and the newest one of every stack again once a week. A backup that does not restore is
+                not kept, and the update waiting for it does not start.
+              </p>
+            </div>
+            <Switch aria-label="Try out every backup" checked={settings.proveBackups !== false} onCheckedChange={(checked) => void onSave({ proveBackups: checked })} />
+            <SavedTick state={saved} field="proveBackups" />
+          </div>
           <div className="space-y-1">
             <label htmlFor="restore-allowed-readers" className="flex items-center gap-1 text-xs font-medium">
               Allowed read-only readers

@@ -216,6 +216,8 @@ export interface BackupRecord {
   mounts?: BackupMount[];
   /** R07: the writable mounts this backup did not save, and why; a restore leaves them as they are. */
   skipped?: BackupSkipped[];
+  /** U03: what came of restoring it in a throwaway copy. Absent: never tried (a custom command, the switch off, an older record). */
+  proof?: BackupProof;
   /** R07 P3-7: failed Restic forgets of this record's snapshot; at FORGET_TRIES Quietus stops trying and says so once. */
   forgetFailures?: number;
 }
@@ -226,6 +228,15 @@ export const FORGET_TRIES = 5;
 /** Quietus gave up forgetting this record's snapshot: the backup row says so and shows Retry forget. */
 export function forgetGaveUp(b: Pick<BackupRecord, 'forgetFailures'>): boolean {
   return (b.forgetFailures ?? 0) >= FORGET_TRIES;
+}
+
+export interface BackupProof {
+  /** `not-tried`: the try itself could not run or tell (no space, the database does not start alone); it says nothing about the backup. */
+  state: 'restored' | 'failed' | 'not-tried';
+  at: string;
+  detail: string;
+  /** The id of the database image it was loaded into, so a later try uses the same one while it is still here. */
+  image?: string;
 }
 
 export interface BackupTarget {
@@ -368,6 +379,8 @@ export interface QuietusSettings {
    * anything is copied. 0 = no limit.
    */
   backupMountMaxGb: number;
+  /** U03: restore every backup in a throwaway copy, when it is taken and once a week. */
+  proveBackups: boolean;
   /** C03: tags that move (`latest`, `stable`, ...); a tag without a digit or a bare major (`15`) floats too. Checked against the registry by digest. */
   floatingTags: string[];
   defaultStartupGraceSec: number;

@@ -596,7 +596,7 @@ export class DockerClient {
       StartedAt?: string;
       Health?: { Status?: string; Log?: Array<{ ExitCode?: number; Output?: string }> };
     };
-    Config?: { Image?: string; Env?: string[]; Labels?: Record<string, string>; Hostname?: string };
+    Config?: { Image?: string; Env?: string[]; Cmd?: string[] | null; Labels?: Record<string, string>; Hostname?: string };
     Mounts?: Array<{ Type?: string; Name?: string; Source?: string; Destination?: string; RW?: boolean }>;
   }> {
     return this.request('GET', `/containers/${encodeURIComponent(idOrName)}/json`);
@@ -633,19 +633,22 @@ export class DockerClient {
 
   /**
    * R05/R07: removes the helpers a crash left behind, by the label quietus.helper (any value: restore, measure,
-   * archive, resolve); returns how many. Only this Quietus's own (owner label, sandbox.ts helperOwnerLabel) and the
+   * archive, resolve, proof); returns how many. Only this Quietus's own (owner label, sandbox.ts helperOwnerLabel) and the
    * ones without an owner label, which a version before the label made. A helper another Quietus on this host
    * started is never touched: it may be that one's running restore.
    */
   async removeRestoreHelpers(owner: string): Promise<number> {
-    const { stdout } = await this.runDocker(['ps', '-a', '--filter', 'label=quietus.helper', '--format', `{{.ID}} {{.Label "${HELPER_OWNER_LABEL}"}}`], 30_000);
-    const ids = stdout
+    const { stdout } = await this.runDocker(['ps', '-a', '--filter', 'label=quietus.helper', '--format', `{{.ID}} {{.Label "${HELPER_OWNER_LABEL}"}} {{.Label "quietus.helper"}}`], 30_000);
+    const mine = stdout
       .split('\n')
-      .map((l) => l.trim().split(/\s+/))
-      .filter(([id, of]) => id && (!of || of === owner))
-      .map(([id]) => id!);
-    if (ids.length) await this.runDocker(['rm', '-f', ...ids], 60_000);
-    return ids.length;
+      .map((l) => l.trimEnd().split(' '))
+      .filter(([id, of]) => id && (!of || of === owner));
+    // Only a proof's database (backup-proof.ts) takes its volume with it: the image made that one, and it holds a copy.
+    const proofs = mine.filter(([, , kind]) => kind === 'proof').map(([id]) => id!);
+    const others = mine.filter(([, , kind]) => kind !== 'proof').map(([id]) => id!);
+    if (others.length) await this.runDocker(['rm', '-f', ...others], 60_000);
+    if (proofs.length) await this.runDocker(['rm', '-f', '-v', ...proofs], 60_000);
+    return mine.length;
   }
 
   /** Quietus's own container id and bind mounts (R05: which host folders it sees at the same path); null on the host. */

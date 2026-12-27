@@ -16,7 +16,7 @@ import { requestScope } from './request-scope.js';
 import type {
   ApiAccessTier,
   BackupDriver,
-  BackupRecord,
+  BackupProof, BackupRecord,
   BackupSchedule,
   BackupTarget,
   BackupMount,
@@ -139,6 +139,7 @@ export function defaultSettings(): QuietusSettings {
     restoreAllowedReaders: [],
     trustedWriters: [],
     backupMountMaxGb: 20,
+    proveBackups: true,
     floatingTags: [...DEFAULT_FLOATING_TAGS],
     defaultStartupGraceSec: 180,
     defaultFailureThreshold: 2,
@@ -536,7 +537,7 @@ export class QuietusDB {
         // Column already exists
       }
     }
-    for (const col of ['mounts_json', 'skipped_json']) {
+    for (const col of ['mounts_json', 'skipped_json', 'proof_json']) {
       try {
         this.sqlite.exec(`ALTER TABLE backups ADD COLUMN ${col} TEXT`);
       } catch {
@@ -1118,8 +1119,8 @@ export class QuietusDB {
   addBackup(record: BackupRecord): void {
     this.sqlite
       .prepare(`
-        INSERT INTO backups (id, stack_name, driver, backend, from_tag, location, size_bytes, created_at, verified, target_json, mounts_json, skipped_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO backups (id, stack_name, driver, backend, from_tag, location, size_bytes, created_at, verified, target_json, mounts_json, skipped_json, proof_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         record.id,
@@ -1134,6 +1135,7 @@ export class QuietusDB {
         record.target ? JSON.stringify(record.target) : null,
         record.mounts ? JSON.stringify(record.mounts) : null,
         record.skipped ? JSON.stringify(record.skipped) : null,
+        record.proof ? JSON.stringify(record.proof) : null,
       );
   }
 
@@ -1154,8 +1156,13 @@ export class QuietusDB {
       ...(r.target_json ? { target: JSON.parse(String(r.target_json)) as BackupTarget } : {}),
       ...(r.mounts_json ? { mounts: JSON.parse(String(r.mounts_json)) as BackupMount[] } : {}),
       ...(r.skipped_json ? { skipped: JSON.parse(String(r.skipped_json)) as BackupSkipped[] } : {}),
+      ...(r.proof_json ? { proof: JSON.parse(String(r.proof_json)) as BackupProof } : {}),
       ...(Number(r.forget_failures ?? 0) > 0 ? { forgetFailures: Number(r.forget_failures) } : {}),
     }));
+  }
+
+  setBackupProof(id: string, proof: BackupProof): void {
+    this.sqlite.prepare('UPDATE backups SET proof_json = ? WHERE id = ?').run(JSON.stringify(proof), id);
   }
 
   /** R07 P3-7: one more failed Restic forget for this record; returns the new count. */

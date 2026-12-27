@@ -8,7 +8,7 @@
 
 - **A failed update is rolled back for you.** Quietus backs up the stack's data, swaps the image and watches the health checks. If they fail, it restores the old image, the data it backed up and every file it changed, tells you once, and does not try that version again.
 - **You decide how hands-off each stack is.** Every stack gets one policy: apply everything, apply only minor updates, hand each one to an agent, or never touch it. New stacks do nothing until you pick.
-- **The backup is checked before the update starts.** Database dumps are read back in full, volume archives are listed and counted. An empty or cut-short backup stops the update.
+- **The backup is checked before the update starts.** Quietus restores it in a throwaway copy: the dump is loaded into a second database, the folders are unpacked. A backup that does not restore stops the update.
 - **Your compose files stay yours.** Quietus reads them where they are, changes the one value it needs, and keeps your comments and order. Remove Quietus and everything runs as before.
 - **Optional: an AI agent fixes what breaks, inside a box.** It gets one job, one stack and a token that dies with the job. It has no Docker socket and no host files, and its network reaches only Quietus and the model provider.
 

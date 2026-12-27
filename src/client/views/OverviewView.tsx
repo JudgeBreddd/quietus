@@ -10,6 +10,7 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
 import { api } from '@/lib/api';
+import { ProofNote } from '@/components/ProofNote';
 import { actorLabel, backupNotes, formatBytes, formatRelative } from '@/lib/utils';
 import { getStackStatus, issueContainers, suggestedTierId } from './stacks/shared';
 
@@ -551,6 +552,7 @@ export function OverviewView(props: {
                     <div>
                       <span className="font-medium">{b.stackName}</span> · {b.driver} ({b.backend}) · tag <code>{b.fromTag}</code>
                       <div className="text-[0.75rem] text-muted-foreground">{b.location}</div>
+                      <ProofNote backup={b} />
                       {backupNotes(b).map((n) => (
                         <div key={n} className="break-words text-[0.75rem] text-muted-foreground">
                           {n}

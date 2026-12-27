@@ -1,16 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import readline from 'node:readline';
-import { type BackupDriver, type BackupMount, type BackupRecord, type BackupSkipped, type BackupTarget, type ContainerRecord, FORGET_TRIES, type QuietusSettings, type StackRecord } from '../shared/types.js';
+import { type BackupDriver, type BackupMount, type BackupProof, type BackupRecord, type BackupSkipped, type BackupTarget, type ContainerRecord, FORGET_TRIES, type QuietusSettings, type StackRecord } from '../shared/types.js';
 import type { QuietusDB } from './db.js';
 import { isHiddenContainer, NestedMountError, nestedMountSh, type DockerApi } from './docker.js';
 import { hostVisible, pathWithin, resolveHostPath } from './compose-args.js';
 import { heldMessage } from '../shared/failed-update.js';
-import { containerDbKind, dumpCommand, mysqlRestoreCommand, scanDump } from './rehearsal/mounts.js';
+import { containerDbKind, dumpCommand, scanDump } from './rehearsal/mounts.js';
 import { helperOwnerLabel } from './sandbox.js';
+import { PROOF_DIR_PREFIX, ProofFailed, proveBackup, removeTree } from './backup-proof.js';
+import { type DumpFiles, LISTING_MAX, loadDatabase, MANIFEST, runWithInput, zstdOut } from './dump-files.js';
+
+export { notOwnRoleLine } from './dump-files.js';
 
 /** Shared with the protected guard (C05 round 3 P2-2); kept exported here for existing callers. */
 export { hostVisible, pathWithin };
@@ -79,9 +83,10 @@ const DAY_MS = 24 * 60 * 60_000;
 export const PILE_UP_LIMIT = 5;
 /** ponytail: a fixed 5 min per mount measure; a folder du cannot sum in that time is refused while a limit is set. */
 const MEASURE_TIMEOUT_MS = 5 * 60_000;
-const MANIFEST = 'manifest.json';
 /** The Settings field's label, as the refusal names it. */
 export const MOUNT_LIMIT_SETTING = 'Largest folder to back up (GB)';
+
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -98,6 +103,8 @@ function fmtBytes(n: number): string {
 export class BackupManager {
   private scheduleTimer: NodeJS.Timeout | null = null;
   private scheduleRunning = false;
+  /** Its own flag: a proof can take an hour, and a daily backup must not miss its hour for it. */
+  private proving = false;
   /** The clock of the daily gone-check below; a test sets it. */
   now: () => number = Date.now;
   /** Backup id -> when its gave-up snapshot was last looked for (R07 round 4 P3-3: at most once a day per record). */
@@ -114,8 +121,10 @@ export class BackupManager {
   startScheduler(onChanged?: () => void): void {
     // Check every 15 minutes for any stack with a scheduled backup due
     this.scheduleTimer = setInterval(() => {
-      void this.runDueScheduledBackups(onChanged);
+      void this.runDueScheduledBackups(onChanged).then(() => this.proveOneDue(onChanged)).catch((e: unknown) => console.error(`[quietus] trying out a backup: ${errorText(e)}`));
     }, 15 * 60_000);
+    // What a proof left behind when Quietus was stopped in the middle of it.
+    if (fs.existsSync(this.backupsDir)) for (const f of fs.readdirSync(this.backupsDir)) if (f.startsWith(PROOF_DIR_PREFIX)) removeTree(path.join(this.backupsDir, f));
   }
 
   stopScheduler(): void {
@@ -176,6 +185,7 @@ export class BackupManager {
             summary: `Scheduled backup failed for ${stack.name}`,
             details: err instanceof Error ? err.message : String(err),
           });
+          if (err instanceof ProofFailed) await this.alert(stack, err.message);
         }
       }
       if (ran > 0 && onChanged) onChanged();
@@ -183,6 +193,74 @@ export class BackupManager {
       this.scheduleRunning = false;
     }
     return ran;
+  }
+
+  /** How a backup that cannot be restored reaches a person; index.ts wires it. */
+  alert: (stack: StackRecord, reason: string) => Promise<void> = async () => undefined;
+
+  /**
+   * U03: tries out one backup a tick: the newest of a stack whose last try, whatever came of it, is a week old. It
+   * restores into a throwaway container and folder (backup-proof.ts), so neither the stack nor the backup changes.
+   */
+  async proveOneDue(onChanged?: () => void): Promise<BackupProof | null> {
+    const settings = this.db.getSettings();
+    if (this.proving || settings.watchOnly || settings.proveBackups === false) return null;
+    this.proving = true;
+    try {
+      const due = this.db
+        .listStacks()
+        .filter((s) => !s.hold)
+        .map((stack) => ({ stack, backup: this.db.listBackups(stack.name)[0] }))
+        .find(({ backup: b }) => b && b.driver !== 'custom' && !(b.proof && this.now() - Date.parse(b.proof.at) < 7 * DAY_MS));
+      if (!due?.backup) return null;
+      const { stack, backup } = due;
+      const proof = await this.proveStored(stack, backup, settings);
+      // Pruned meanwhile, or the switch was turned off: there is nothing to say about it.
+      if (!this.db.listBackups(stack.name).some((b) => b.id === backup.id) || this.db.getSettings().proveBackups === false) return null;
+      this.db.setBackupProof(backup.id, proof);
+      const which = `the backup of ${stack.name} from ${backup.createdAt.slice(0, 16).replace('T', ' ')} UTC`;
+      const summary = { restored: `Restored ${which} in a throwaway copy, and it worked`, failed: `Could not restore ${which}`, 'not-tried': `Could not try out ${which}` }[proof.state];
+      this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: proof.state === 'failed' ? 'error' : 'info', summary, details: proof.detail });
+      if (proof.state === 'failed') await this.alert(stack, `${summary}: ${proof.detail}. The backup was left as it is; take a new one.`);
+      onChanged?.();
+      return proof;
+    } finally {
+      this.proving = false;
+    }
+  }
+
+  /** Tries out a backup from the shelf; one in Restic is fetched into a temp folder first. */
+  private async proveStored(stack: StackRecord, backup: BackupRecord, settings: QuietusSettings): Promise<BackupProof> {
+    const proof = (state: BackupProof['state'], detail: string): BackupProof => ({ state, detail, at: new Date(this.now()).toISOString() });
+    let manifest = backup.location;
+    let fetched: string | null = null;
+    try {
+      if (backup.location.startsWith('restic://')) {
+        const snap = resticSnapshot(backup.location);
+        if (!snap) return proof('not-tried', 'its record has no Restic snapshot ID');
+        if (this.freeBytes(this.backupsDir) < backup.sizeBytes + GB) return proof('not-tried', 'too little free space to fetch it from Restic');
+        fetched = path.join(this.backupsDir, `${PROOF_DIR_PREFIX}${crypto.randomUUID().slice(0, 8)}`);
+        fs.mkdirSync(fetched, { mode: 0o700 });
+        try {
+          await execFileAsync('restic', ['restore', snap.id, '--target', fetched], { env: { ...process.env, RESTIC_REPOSITORY: snap.repo }, timeout: 60 * 60_000 });
+        } catch (err) {
+          if (await resticSnapshotGone(snap)) return proof('failed', `Restic no longer has the snapshot ${snap.id.slice(0, 8)}`);
+          return proof('not-tried', `Restic could not fetch it: ${(String((err as { stderr?: unknown }).stderr ?? '').trim().split('\n').pop() || errorText(err)).slice(0, 300)}`);
+        }
+        const found = findNamed(fetched, MANIFEST);
+        if (!found) return proof('not-tried', 'it is from before Quietus wrote a manifest');
+        manifest = found;
+      } else if (path.basename(manifest) !== MANIFEST) {
+        return proof('not-tried', 'it is from before Quietus wrote a manifest');
+      } else if (!fs.existsSync(manifest)) {
+        return proof('failed', `its files are gone from ${path.dirname(manifest)}`);
+      }
+      const from = backup.target;
+      const target = from ? (stack.containers.find((c) => c.serviceName === from.service) ?? stack.containers.find((c) => c.name === from.container) ?? null) : null;
+      return await proveBackup({ docker: this.docker, backupsDir: this.backupsDir, freeBytes: this.freeBytes, driver: backup.driver, manifest, target, image: backup.proof?.image, stored: true, limitMs: Math.min(60 * 60_000, restoreTimeoutMs(settings)) });
+    } finally {
+      if (fetched) removeTree(fetched);
+    }
   }
 
   async createBackup(stack: StackRecord, fromTag: string): Promise<BackupRecord | null> {
@@ -204,6 +282,7 @@ export class BackupManager {
     let mounts: BackupMount[] | undefined;
     const notes: string[] = [];
     const skipped: BackupSkipped[] = [];
+    let proof: BackupProof | undefined;
     let foldersBytes = 0; // a database backup's folders, before compression (review P2-4)
 
     try {
@@ -255,6 +334,13 @@ export class BackupManager {
         throw new Error(`Backup archive is empty (${sizeBytes} bytes) for stack ${stack.name}`);
       }
 
+      // U03: loaded into a throwaway copy before it counts, so an update never goes ahead on a backup that does not restore.
+      if (settings.proveBackups !== false && path.basename(artifactPath) === MANIFEST) {
+        proof = await proveBackup({ docker: this.docker, backupsDir: this.backupsDir, freeBytes: this.freeBytes, driver, manifest: artifactPath, target: target ? targetContainer : null, stored: false, limitMs: Math.min(15 * 60_000, restoreTimeoutMs(settings)) });
+        if (proof.state === 'failed') throw new ProofFailed(`Backup of ${stack.name} was not kept, because it could not be restored: ${proof.detail}`);
+        if (proof.state === 'not-tried') notes.push(`Not tried out: ${proof.detail}. It was read back in full.`);
+      }
+
       finalLocation = artifactPath;
       if (settings.backupBackend === 'restic') {
         finalLocation = await this.pushToRestic(settings, stack.name, dir);
@@ -280,6 +366,7 @@ export class BackupManager {
       ...(target ? { target } : {}),
       ...(mounts ? { mounts } : {}),
       ...(skipped.length ? { skipped } : {}),
+      ...(proof ? { proof } : {}),
     };
 
     this.db.addBackup(record);
@@ -294,6 +381,7 @@ export class BackupManager {
         `Location: ${finalLocation} (${sizeBytes} bytes)` +
         (mounts ? `\nSaved: ${mounts.map((m) => `${m.service} ${m.destination}${m.empty ? ' (empty folder)' : ''}`).join(', ')}` : '') +
         (skipped.length ? `\n${skippedLines(skipped)}` : '') +
+        (proof?.state === 'restored' ? `\nRestored in a throwaway copy: ${proof.detail}` : '') +
         notes.map((n) => `\n${n}`).join(''),
       ...(record.verified ? { tally: 'backup-verified' as const } : {}),
     });
@@ -721,7 +809,7 @@ export class BackupManager {
         if (isDb) {
           dumpStarted = true;
           try {
-            await this.loadDatabase(backup.driver, target!, localArtifactPath, timeoutMs);
+            await loadDatabase(this.docker, backup.driver, { name: target!.name, user: target!.envHints.POSTGRES_USER || 'postgres' }, localArtifactPath, timeoutMs);
           } catch (err) {
             // A failed or timed-out load: stop the database so a psql/mysql still running in it dies with it.
             const stopErr = await pinRestartPolicy(this.docker, target!.name, policies, writeHold)
@@ -1007,40 +1095,6 @@ export class BackupManager {
   }
 
   /**
-   * Loads a dump into the running database container; psql, pg_restore and the mysql client stop at the first error,
-   * so exit 0 means it all applied. `artifact` is the backup's manifest, or one SQL file from before R17.
-   */
-  private async loadDatabase(driver: BackupDriver, target: ContainerRecord, artifact: string, timeoutMs: number): Promise<void> {
-    const user = target.envHints.POSTGRES_USER || 'postgres';
-    const psql = ['exec', '-i', target.name, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', 'postgres'];
-    const failure = 'Database restore failed';
-    const dump = path.basename(artifact) === MANIFEST ? (JSON.parse(fs.readFileSync(artifact, 'utf8')) as { dump: DumpFiles }).dump : null;
-    const sqlFile = dump ? path.join(path.dirname(artifact), dump.sql) : artifact;
-    const zstd = sqlFile.endsWith('.zst');
-    if (driver !== 'postgres') {
-      // The mysql client already stops at the first error when reading from stdin. Same credentials as the backup.
-      await runWithInput('docker', ['exec', '-i', target.name, ...mysqlRestoreCommand()], sqlFile, failure, { timeoutMs, zstd, stillRunning: `the mysql client may still be running inside ${target.name}` });
-    } else if (!dump) {
-      await runWithInput('docker', psql, sqlFile, failure, { timeoutMs, zstd, keep: notOwnRoleLine(user), stillRunning: `psql may still be running inside ${target.name}` });
-    } else {
-      // Globals first: a role or tablespace that exists is not created again (its ALTER lines still apply).
-      const { stdout } = await this.docker.execInContainer(target.name, ['psql', '-U', user, '-d', 'postgres', '-At', '-c', "select 'ROLE ' || rolname from pg_roles union all select 'TABLESPACE ' || spcname from pg_tablespace"], 60_000);
-      const have = new Set(stdout.split('\n'));
-      const keep = (line: string) => {
-        const m = /^CREATE (ROLE|TABLESPACE) ("(?:[^"]|"")+"|[^\s;]+)/.exec(line);
-        return !m || !have.has(`${m[1]} ${m[2]!.replace(/^"|"$/g, '').replace(/""/g, '"')}`);
-      };
-      await runWithInput('docker', psql, sqlFile, failure, { timeoutMs, zstd, keep, stillRunning: `psql may still be running inside ${target.name}` });
-      for (const d of dump.databases) {
-        // A database is dropped and created again from its archive; postgres and template1 cannot be dropped, so their objects are.
-        const where = d.name === 'postgres' || d.name === 'template1' ? ['-d', d.name] : ['--create', '-d', 'postgres'];
-        const cmd = ['exec', '-i', target.name, 'pg_restore', '--clean', '--if-exists', '--exit-on-error', '-U', user, ...where];
-        await runWithInput('docker', cmd, path.join(path.dirname(artifact), d.file), `${failure} at database ${d.name}`, { timeoutMs, zstd: true, stillRunning: `pg_restore may still be running inside ${target.name}` });
-      }
-    }
-  }
-
-  /**
    * A folder restore into exactly the mount the backup recorded (R05). `check` runs the same rules for every folder
    * restore before anything is stopped; `load` is the one delete primitive: empty the folder (never crossing into another
    * file system), extract the archive and list what is there, compared with the archive's entries.
@@ -1159,8 +1213,9 @@ export class BackupManager {
       },
       load: async (artifact) => {
         const fmt = artifact.endsWith('.tar.gz') ? '-z' : '--zstd';
+        // `literal`: tar would print `Caf\\303\\251.txt` where find (below) prints `Café.txt`.
         const expected = new Set(
-          (await execFileAsync('tar', [fmt, '-tf', artifact], { maxBuffer: LISTING_MAX, timeout: timeoutMs })).stdout
+          (await execFileAsync('tar', [fmt, '--quoting-style=literal', '-tf', artifact], { maxBuffer: LISTING_MAX, timeout: timeoutMs })).stdout
             .split('\n')
             .map((e) => e.split('/').slice(1).filter(Boolean).join('/'))
             .filter(Boolean),
@@ -1241,21 +1296,6 @@ async function resticSnapshotGone(snap: { repo: string; id: string }): Promise<b
     return /no matching ID/i.test(String((err as { stderr?: unknown }).stderr ?? ''));
   }
 }
-// ponytail: listings are held in memory; a folder of millions of files would need a streamed compare.
-const LISTING_MAX = 512 * 1024 * 1024;
-
-/**
- * pg_dumpall --clean drops and recreates every role, including the one psql restores as, which Postgres refuses
- * ("current user cannot be dropped") and ON_ERROR_STOP turns into a failed restore (R05). Those two lines, and only for
- * that role, are left out; its ALTER ROLE line still applies.
- */
-export function notOwnRoleLine(user: string): (line: string) => boolean {
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const name = `(?:${esc(user)}|"${esc(user.replace(/"/g, '""'))}")`;
-  const own = new RegExp(`^(?:DROP ROLE(?: IF EXISTS)?|CREATE ROLE) ${name};$`);
-  return (line) => !own.test(line);
-}
-
 /** The label every restore helper carries; the boot sweep removes leftovers by it (R05). */
 export const RESTORE_HELPER_LABEL = 'quietus.helper=restore';
 
@@ -1296,97 +1336,6 @@ function nestedReason(service: string, m: ContainerRecord['mounts'][number], nes
   const tag = [m.destination, m.type === 'volume' ? m.name : undefined].find((x) => x && x.length <= 52);
   const way = tag ? `Tag the folder backup:skip=${tag} or move the inner one to its own mount` : 'Move the inner one to its own mount (its path is too long for a backup:skip= tag)';
   return `${service} ${m.destination} holds another filesystem at ${normPath(`${m.destination}${nested}`)}; Quietus cannot restore that. ${way}`;
-}
-
-/** R17: what a database backup's manifest lists: one SQL file (MySQL: the dump; Postgres: the globals) and Postgres's archive per database. */
-interface DumpFiles {
-  sql: string;
-  databases: Array<{ name: string; file: string }>;
-}
-
-/** `zstd -dc file`: its stdout, and its exit code once it closed (1 when it could not start; null when killed). */
-function zstdOut(file: string): { stdout: NodeJS.ReadableStream & { destroy(): void }; closed: Promise<number | null> } {
-  const z = spawn('zstd', ['-dc', file], { stdio: ['ignore', 'pipe', 'ignore'] });
-  const closed = new Promise<number | null>((resolve) => {
-    z.on('close', resolve);
-    z.on('error', () => resolve(1));
-  });
-  return { stdout: z.stdout, closed };
-}
-
-/**
- * Runs `cmd` with the file on stdin (through `keep`, line by line, when given) and returns stdout; non-zero exit throws
- * with stderr. After `timeoutMs` the child is killed, `onTimeout` runs (a helper container is removed by name) and it
- * throws, so a hung load never holds the stack lock forever.
- */
-async function runWithInput(
-  cmd: string,
-  args: string[],
-  filePath: string,
-  failure: string,
-  opts: { keep?: (line: string) => boolean; timeoutMs?: number; onTimeout?: () => Promise<void>; stillRunning?: string; zstd?: boolean } = {},
-): Promise<string> {
-  const { keep } = opts;
-  // R17: a zstd file is fed as zstd writes it out, never unpacked to disk or memory first.
-  const z = opts.zstd ? zstdOut(filePath) : null;
-  const proc = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  let timedOut = false;
-  const timer = opts.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        proc.kill('SIGKILL');
-      }, opts.timeoutMs)
-    : null;
-  let out = '';
-  let errText = '';
-  proc.stdout.on('data', (d: Buffer) => {
-    if (out.length < LISTING_MAX) out += d.toString('utf8');
-  });
-  proc.stderr.on('data', (d: Buffer) => {
-    errText += d.toString('utf8');
-  });
-  let exited = false;
-  const closed = new Promise<number | null>((resolve, reject) => {
-    proc.on('error', reject);
-    proc.on('close', (code) => {
-      exited = true;
-      proc.stdin.emit('drain');
-      resolve(code);
-    });
-  });
-  proc.stdin.on('error', () => undefined); // a process that exits early closes its stdin; its exit code reports why
-  const write = async (data: string | Buffer) => {
-    if (!proc.stdin.write(data) && !exited) await new Promise((r) => proc.stdin.once('drain', r));
-  };
-  const feed = (async () => {
-    const input = z ? z.stdout : fs.createReadStream(filePath);
-    const source = keep ? readline.createInterface({ input, crlfDelay: Infinity }) : input;
-    for await (const piece of source as AsyncIterable<string | Buffer>) {
-      if (exited) break;
-      if (typeof piece !== 'string') await write(piece);
-      else if (keep!(piece)) await write(`${piece}\n`);
-    }
-    input.destroy();
-    // A file zstd could not read to its end was fed only in part: the reader is killed, never left to succeed on half.
-    if (z && !exited && (await z.closed) !== 0) {
-      proc.kill('SIGKILL');
-      throw new Error(`${failure}: ${path.basename(filePath)} cannot be read back, so it is damaged or cut short`);
-    }
-    proc.stdin.end();
-  })();
-  let code: number | null;
-  try {
-    [code] = await Promise.all([closed, feed.catch((err: unknown) => (proc.kill(), Promise.reject(err)))]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (timedOut) {
-    await opts.onTimeout?.();
-    const min = Number((opts.timeoutMs! / 60_000).toPrecision(2));
-    throw new Error(`${failure}: no result after ${min} min (the restore time limit in Settings), so it was stopped${opts.stillRunning ? `; ${opts.stillRunning}` : ''}`);
-  }
-  if (code !== 0) throw new Error(`${failure} (exit ${code}): ${errText.trim()}`);
-  return out;
 }
 
 /**
