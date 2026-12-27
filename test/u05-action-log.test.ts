@@ -135,11 +135,11 @@ describe('U05: the weekly digest', () => {
     db.updateSettings({ weeklyDigest: true, ntfyUrl: 'http://ntfy.example.invalid/q', ...settings });
     const sent: Array<{ title: string; text: string; priority: string }> = [];
     const reply = { status: 200 };
-    const fetch = (async (_url: string, init: RequestInit) => {
-      const h = init.headers as Record<string, string>;
-      sent.push({ title: h.Title!, text: String(init.body), priority: h.Priority! });
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      const h = init?.headers as Record<string, string>;
+      sent.push({ title: h.Title!, text: String(init?.body), priority: h.Priority! });
       return new Response(null, { status: reply.status });
-    }) as unknown as typeof globalThis.fetch;
+    };
     return { db, sent, reply, tick: (days: number) => digestTick(db, at(days), { fetch, delay: async () => undefined }) };
   }
 
