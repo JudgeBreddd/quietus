@@ -344,6 +344,13 @@ export class BackupManager {
     return Number(s.bavail) * Number(s.bsize);
   };
 
+  /** U09: is there room for `need` bytes where backups are written? The folder may not exist before the first backup. */
+  hasRoom(need: number): boolean {
+    let dir = path.resolve(this.backupsDir);
+    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    return this.freeBytes(dir) >= need;
+  }
+
   /**
    * R07: saves every writable folder mount of the stack, one zstd tar each, into `dir`. First every mount is measured
    * (read-only, with a time limit), then archived through the same reader (DockerClient.mountReader), so a mount the app

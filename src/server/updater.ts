@@ -113,6 +113,9 @@ export function fromImageProblem(service: string, from: FromImage): string {
 /** ponytail: "serves DNS" = publishes host port 53; a DNS server on the host network is not seen. */
 const servesDns = (stack: StackRecord): boolean => stack.containers.some((c) => c.ports.some((p) => p.startsWith('53->')));
 
+/** U09: fixed words (no numbers that change), so a hold that lasts is said once. */
+const NO_ROOM = 'the disk that holds the backups does not have room for this update (it needs twice the size of the last backup, or 1 GB when there is none)';
+const heldKey = (stackName: string, service: string, reason: string) => `${stackName}\n${service}\n${reason}`;
 /** ponytail: U06, the longest any container may stay in Docker's `starting`; a healthcheck that needs more is a setting away. */
 const STARTING_CAP_SEC = 30 * 60;
 
@@ -326,11 +329,25 @@ export class StackUpdater {
     }
   }
 
-  private noteHeld(stack: StackRecord, service: string, reason: string): void {
-    const key = `${stack.name}\n${service}\n${reason}`;
-    if (this.heldNoted.has(key)) return;
+  /**
+   * U09: why the update must not start, or null. Its backup needs room before anything is stopped: twice the size of the
+   * stack's last backup, 1 GiB when it has none. A stack that takes no backup (driver none, blue/green) is not held.
+   * ponytail: only the disk backups are written to; Docker's own image disk is not visible from inside the container.
+   */
+  private noRoom(stack: StackRecord): string | null {
+    if (stack.tags.includes('blue-green') && !stack.tags.includes('protected')) return null;
+    if (detectBackupDriver(stack).driver === 'none') return null;
+    const last = this.db.listBackups(stack.name)[0];
+    return this.backups.hasRoom(last ? last.sizeBytes * 2 : 1024 ** 3) ? null : NO_ROOM;
+  }
+
+  /** One work-log note per hold; true when this is the first time it is said. */
+  private noteHeld(stack: StackRecord, service: string, reason: string): boolean {
+    const key = heldKey(stack.name, service, reason);
+    if (this.heldNoted.has(key)) return false;
     this.heldNoted.add(key);
     this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'info', summary: `Auto-update of ${service} waits: ${reason}`, details: null });
+    return true;
   }
 
   constructor(
@@ -596,13 +613,23 @@ export class StackUpdater {
       const said = `recipe ${plan.needsApproval} has a cost: approve it on the approval screen to run it`;
       return { ok: false, rolledBack: false, backupId: null, message: said, held: said, needsApproval: plan.needsApproval };
     }
-    this.setRecipeHold(stack.name, serviceName, null);
     // U02: every unclicked update (webhook, WUD sync, scheduler) ends here in watch-only; nothing is recorded, so it runs once acting is on.
     if (!req.clicked && this.db.getSettings().watchOnly) {
+      this.setRecipeHold(stack.name, serviceName, null);
       this.db.wouldHave(stack.name, `updated ${serviceName} to ${newTag}${digest ? ` (${digest.replace(/^sha256:/, '').slice(0, 12)})` : ''}`, 'The update stays pending. Click Update to install it now, or let Quietus act by itself on the Overview page.', null);
       const why = 'watch-only is on, so Quietus does not update by itself';
       return { ok: false, rolledBack: false, backupId: null, message: why, held: why };
     }
+    const noRoom = this.noRoom(stack);
+    if (noRoom) {
+      this.setRecipeHold(stack.name, serviceName, { reason: noRoom, wayOut: [] });
+      if (!req.clicked && this.noteHeld(stack, serviceName, noRoom)) {
+        await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: `The update of ${serviceName} to ${newTag} waits: ${noRoom}. Nothing was stopped; it runs by itself once there is room.`, uiUrl: this.publicUrl }).catch(() => undefined);
+      }
+      return { ok: false, rolledBack: false, backupId: null, message: noRoom, held: noRoom };
+    }
+    this.heldNoted.delete(heldKey(stack.name, serviceName, NO_ROOM)); // the next time the disk fills is news again
+    this.setRecipeHold(stack.name, serviceName, null);
     if (plan && 'applied' in plan) {
       this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'info', summary: `Update of ${serviceName}: ${plan.applied}`, details: null });
     }
