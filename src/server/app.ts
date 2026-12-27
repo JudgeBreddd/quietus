@@ -31,7 +31,9 @@ import { loginFolderMissing, pendingFor, QuietusDB } from './db.js';
 import { ALERT_CHANNELS } from '../shared/alert-channels.js';
 import { pingHeartbeat } from './monitor.js';
 import { sendTestAlert } from './notify.js';
-import { requestScope } from './request-scope.js';
+import { logActions } from './action-log.js';
+import { reclaimedBytes } from './digest.js';
+import { runAs } from './request-scope.js';
 import type { DockerApi } from './docker.js';
 import { enforceGuard, fileGuardNote, type GuardAction, guardStack, isProtected, LIFECYCLE_ACTION, logRefusal, protectedJobReason, updateStackGuarded } from './guard.js';
 import { IdempotencyCache, OperationConflictError, OperationLockManager } from './locks.js';
@@ -222,7 +224,8 @@ export function createApp(deps: AppDeps) {
   };
 
   // Pluggable detect-only watcher webhook (authenticated via shared watcher secret)
-  app.post('/api/webhooks/watcher/:kind', async (c) => {
+  // U05: what a delivery sets off, an auto-update that goes on after the answer too, is logged as this watcher's.
+  app.post('/api/webhooks/watcher/:kind', (c, next) => runAs(`watcher:${c.req.param('kind')}`, next), async (c) => {
     const kind = c.req.param('kind') as WatcherKind;
     if (!['wud', 'diun', 'custom'].includes(kind)) return c.json({ error: 'unknown-watcher' }, 400);
     const settings = db.getSettings();
@@ -344,6 +347,7 @@ export function createApp(deps: AppDeps) {
   });
 
   // Scoped agent API (bearer-token per active sandbox run)
+  app.use('/api/agent/*', (_c, next) => runAs('agent', next));
   app.route('/api/agent', createAgentApiRouter({ db, docker, backups, updater, worker, events, stacksDir: cfg.stacksDir, locks }));
   // C05: a rehearsal token's API, one copy's containers only; apart from /api/agent so no live route ever sees it.
   // C05 part 2: the agent sessions are built with the rehearsal runner below; the router reads them when a request comes.
@@ -362,39 +366,7 @@ export function createApp(deps: AppDeps) {
     return c.json({ error: 'The typed stack name goes in the X-Confirm-Name header or the JSON body (confirmName), never the URL: URLs end up in proxy and browser logs. Nothing was done.' }, 400);
   });
 
-  /**
-   * X05: an action the operator started that failed (400, or 500 and up) is one work-log row with outcome error, the reason
-   * with any HTML tags stripped. 401, 403, 404 and 409 are refusals and sessions, not failures. A route that already wrote its
-   * own non-info row for the stack during the request (a failed restore, a rolled-back update) is not logged a second time.
-   */
-  uiApi.use('*', async (c, next) => {
-    const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method);
-    const scope = { wrote: false };
-    if (mutating) await requestScope.run(scope, next);
-    else await next();
-    if (!mutating) return;
-    const status = c.res.status;
-    if (status !== 400 && status < 500) return;
-    const path = new URL(c.req.url).pathname.replace(/^\/api/, '');
-    const named = /^\/stacks\/([^/]+)/.exec(path)?.[1];
-    let stackName = 'system';
-    try {
-      if (named && db.getStack(decodeURIComponent(named))) stackName = decodeURIComponent(named);
-    } catch {
-      // a bad % escape in the name: the stack is unknown, the row goes under system
-    }
-    if (scope.wrote) return;
-    const text = await c.res.clone().text().catch(() => '');
-    let said: unknown = text;
-    try {
-      const body = JSON.parse(text) as { error?: unknown; message?: unknown; status?: { message?: unknown } } | null;
-      said = body?.error ?? body?.message ?? body?.status?.message ?? '';
-    } catch {
-      // not JSON: the trimmed text stands
-    }
-    const reason = (typeof said === 'string' && said.trim() ? said : `Request failed (${status})`).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    db.addWorkLog({ queueId: null, stackName, actor: 'user', provider: null, outcome: 'error', summary: `${c.req.method} ${path} failed (${status})`, details: reason.slice(0, 1500) || null });
-  });
+  uiApi.use('*', logActions(db, '/api', (c) => String(c.get('user'))));
 
   /**
    * C02: the typed stack name, from the `X-Confirm-Name` header (any route, DELETE included) or the JSON body's
@@ -1458,6 +1430,7 @@ export function createApp(deps: AppDeps) {
         outcome: 'info',
         summary: kept.length ? `Pruned dangling (<none>) Docker layers, kept ${kept.length} pinned or previous` : 'Pruned all dangling (<none>) Docker build layers',
         details: output.slice(0, 1000) || null,
+        tally: `reclaimed:${reclaimedBytes(output)}`,
       });
       return c.json({ ok: true, output, kept });
     } catch (err) {
@@ -1534,6 +1507,7 @@ export function createApp(deps: AppDeps) {
           outcome: 'info',
           summary: `Removed ${removed.length} unused anonymous volume(s)`,
           details: removed.map((v) => `${v.name} (${v.sizeBytes} bytes)`).join('\n'),
+          tally: `reclaimed:${removed.reduce((n, v) => n + Math.max(0, v.sizeBytes), 0)}`,
         });
       }
       return c.json({ ok: failed.length === 0, removed: removed.map((v) => v.name), failed });
@@ -2155,7 +2129,11 @@ export function createApp(deps: AppDeps) {
     if (missing) return c.json({ error: missing, field: 'providerChain' }, 400);
     const no = await defaultRetentionGuard(c, body);
     if (no) return no;
+    const before = db.getSettings() as unknown as Record<string, unknown>;
     const settings = db.updateSettings(body);
+    // U05: names only, a value can be a secret. A test's result is saved here too, and its test has its own row.
+    const changed = Object.keys(body).filter((k) => !k.endsWith('Status') && JSON.stringify(before[k]) !== JSON.stringify((settings as unknown as Record<string, unknown>)[k]));
+    if (changed.length) db.addWorkLog({ queueId: null, stackName: 'system', actor: 'user', provider: null, outcome: 'info', summary: `Changed settings: ${changed.join(', ')}`, details: null });
     events.broadcast('settings', { theme: settings.theme });
     return c.json({ settings });
   });

@@ -1,6 +1,6 @@
 import { type AlertChannel, configuredChannels } from '../shared/alert-channels.js';
 import type { QuietusSettings } from '../shared/types.js';
-import type { QuietusDB } from './db.js';
+import type { QuietusDB, WeekCounts } from './db.js';
 
 export interface EscalationPayload {
   stackName: string;
@@ -215,4 +215,15 @@ export async function sendEscalationNotification(settings: QuietusSettings, payl
   };
   const bodies = { discord: { embeds: [embed] }, generic: { event: 'quietus.escalation', timestamp, ...payload, stackUrl: link } };
   await Promise.all(channels.map((ch) => deliver(ch, requestFor(ch, settings, plain, bodies), settings, payload.stackName, deps)));
+}
+
+/** U05: the weekly digest, to every channel. True when at least one took it. */
+export async function sendDigest(settings: QuietusSettings, title: string, text: string, counts: WeekCounts, deps: NotifyDeps = {}): Promise<boolean> {
+  const timestamp = new Date().toISOString();
+  const bodies = {
+    discord: { embeds: [{ title, description: text, color: 0x34d399, footer: { text: 'Quietus | Silence is the baseline.' }, timestamp }] },
+    generic: { event: 'quietus.digest', timestamp, message: text, ...counts },
+  };
+  const sent = await Promise.all(configuredChannels(settings).map((ch) => deliver(ch, requestFor(ch, settings, { title, text, urgent: false }, bodies), settings, 'system', deps, 'weekly summary')));
+  return sent.includes(true);
 }

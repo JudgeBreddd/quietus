@@ -290,6 +290,8 @@ export interface WorkLogEntry {
   summary: string;
   details: string | null;
   createdAt: string;
+  /** U05: what set it off: a UI username, `key:<operator key>`, `watcher:wud`, `agent` or `scheduler`. Null on rows from before. */
+  actorDetail: string | null;
 }
 
 export interface ProviderEntry {
@@ -393,6 +395,10 @@ export interface QuietusSettings {
   /** U01: gets a GET after every successful health check round (30 s); '' = off. */
   heartbeatUrl: string;
   heartbeatStatus?: { ok: boolean; at: string; message: string } | null;
+  /** U05: one message a week on what Quietus did, through the alert channels. */
+  weeklyDigest: boolean;
+  /** U05: when the digest was switched on or last sent; the next one covers what came after. */
+  digestSentAt?: string | null;
   trustProxyHeader: string;
   providerChain: ProviderEntry[];
   apiTiers: ApiTierPolicy[];

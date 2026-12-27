@@ -10,7 +10,7 @@ import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item'
 import { InfoTip } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
 import { api } from '@/lib/api';
-import { copyText, formatRelative } from '@/lib/utils';
+import { actorLabel, copyText, formatRelative } from '@/lib/utils';
 
 export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[]; onRefresh: () => Promise<void> }) {
   const { queue, workLogs, onRefresh } = props;
@@ -227,11 +227,11 @@ export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[];
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{l.stackName}</span>
-                    <Badge variant="secondary">{l.actor}</Badge>
+                    <Badge variant="secondary">{actorLabel(l)}</Badge>
                     <Badge variant={outcomeVariant(l.outcome)}>
                       {l.outcome}
                     </Badge>
-                    {l.provider && <span className="font-mono text-[0.75rem] text-muted-foreground">{l.provider}</span>}
+                    {l.provider && !l.provider.startsWith('api-key:') && <span className="font-mono text-[0.75rem] text-muted-foreground">{l.provider}</span>}
                   </div>
                   <span className="text-[0.75rem] text-muted-foreground">{formatRelative(l.createdAt)}</span>
                 </div>
@@ -258,11 +258,11 @@ export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[];
               <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-semibold">{selectedLog.stackName}</h2>
-                  <Badge variant="secondary">{selectedLog.actor}</Badge>
+                  <Badge variant="secondary">{actorLabel(selectedLog)}</Badge>
                   <Badge variant={outcomeVariant(selectedLog.outcome)}>
                     {selectedLog.outcome}
                   </Badge>
-                  {selectedLog.provider && <Badge variant="outline">{selectedLog.provider}</Badge>}
+                  {selectedLog.provider && !selectedLog.provider.startsWith('api-key:') && <Badge variant="outline">{selectedLog.provider}</Badge>}
                 </div>
                 <span className="font-mono text-xs text-muted-foreground">
                   {new Date(selectedLog.createdAt).toLocaleString()} ({formatRelative(selectedLog.createdAt)})
@@ -285,7 +285,7 @@ export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[];
                     variant="outline"
                     className="h-7 px-2 text-xs"
                     onClick={() => {
-                      const text = `${selectedLog.stackName} [${selectedLog.actor}/${selectedLog.outcome}]\n${selectedLog.summary}\n\n${selectedLog.details ?? ''}`.trim();
+                      const text = `${selectedLog.stackName} [${actorLabel(selectedLog)}/${selectedLog.outcome}]\n${selectedLog.summary}\n\n${selectedLog.details ?? ''}`.trim();
                       void copyText(text).then((ok) => {
                         if (ok) {
                           setCopied(true);

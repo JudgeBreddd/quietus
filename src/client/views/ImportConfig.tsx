@@ -30,6 +30,8 @@ const LABELS: Record<string, string> = {
   appriseUrl: 'Apprise API URL',
   appriseStatus: 'Apprise alert test result',
   heartbeatUrl: 'Heartbeat URL',
+  weeklyDigest: 'Weekly summary',
+  digestSentAt: 'Weekly summary last sent',
   heartbeatStatus: 'Heartbeat test result',
   watcherKind: 'Watcher',
   watcherWebhookSecret: 'Webhook secret',

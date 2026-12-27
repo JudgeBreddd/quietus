@@ -5,7 +5,7 @@ import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTip } from '@/components/info-tip';
-import { Input } from '@/components/inputs';
+import { Input, Switch } from '@/components/inputs';
 import { api } from '@/lib/api';
 import { SavedTick, type useSaved } from '@/lib/saved';
 import { formatRelative } from '@/lib/utils';
@@ -118,6 +118,16 @@ export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSe
               </div>
             );
           })}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3" data-testid="weekly-digest">
+          <Switch aria-label="Weekly summary" checked={settings.weeklyDigest} onCheckedChange={(checked) => void onSave({ weeklyDigest: checked })} />
+          <span className="text-xs font-medium">Weekly summary</span>
+          <SavedTick state={saved} field="weeklyDigest" />
+          <p className="basis-full text-xs text-muted-foreground">
+            {settings.weeklyDigest && !on
+              ? 'Fill in one of the channels above first; until then the summary has nowhere to go.'
+              : 'One message a week through the channels above: updates, rollbacks, agent jobs, backups and space reclaimed. Off, Quietus writes only when it needs you.'}
+          </p>
         </div>
       </CardContent>
     </Card>

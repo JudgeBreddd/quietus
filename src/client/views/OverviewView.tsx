@@ -1,5 +1,6 @@
 import { lazy, type ReactNode, Suspense, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Layers, ShieldCheck, Sparkles } from 'lucide-react';
+import { configuredChannels } from '@shared/alert-channels';
 import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, StackRecord, UpdateTier, WorkLogEntry } from '@shared/types';
 import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item';
 import { Badge } from '@/components/badge';
@@ -9,7 +10,7 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
 import { api } from '@/lib/api';
-import { backupNotes, formatBytes, formatRelative } from '@/lib/utils';
+import { actorLabel, backupNotes, formatBytes, formatRelative } from '@/lib/utils';
 import { getStackStatus, issueContainers, suggestedTierId } from './stacks/shared';
 
 const INBOX_TIERS: UpdateTier[] = ['auto-all', 'auto-minor', 'agent-only', 'pinned'];
@@ -126,10 +127,10 @@ export function OverviewView(props: {
 
   // X10: three first-run steps; each hides itself when done, and the strip goes when all three are.
   const sorted = inboxStacks.length === 0;
-  const alertSet = Boolean(settings && (settings.discordWebhookUrl.trim() || settings.genericWebhookUrl.trim()));
+  const alertSet = Boolean(settings && configuredChannels(settings).length);
   const steps = [
     { id: 'sort', label: 'Sort your stacks', done: sorted, text: 'Pick how hands-off each one is, in the inbox below.' },
-    { id: 'alerts', label: 'Alerts', done: alertSet, text: 'Add a Discord or webhook address so a stuck job reaches you.' },
+    { id: 'alerts', label: 'Alerts', done: alertSet, text: 'Add Discord, ntfy, Gotify or another channel so a stuck job reaches you.' },
     { id: 'agent', label: 'Agent', done: metrics.providerReady, text: 'The agent does nothing until an enabled provider has its key set (see Agents).' },
   ];
   const showStrip = settings !== null && steps.some((st) => !st.done);
@@ -442,7 +443,7 @@ export function OverviewView(props: {
                 <div key={l.id} className="flex items-start justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
                   <div>
                     <span className="font-medium">{l.stackName}</span>
-                    <span className="ml-1.5 text-[0.75rem] text-muted-foreground">({l.actor})</span>
+                    <span className="ml-1.5 text-[0.75rem] text-muted-foreground">({actorLabel(l)})</span>
                     <p className="text-muted-foreground">{l.summary}</p>
                   </div>
                   <span className="shrink-0 text-[0.75rem] text-muted-foreground">{formatRelative(l.createdAt)}</span>

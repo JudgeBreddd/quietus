@@ -61,7 +61,7 @@ export function protectedJobReason(name: string): string {
 
 /** Writes one refusal to the work log: who asked, what for, and why not. */
 export function logRefusal(
-  db: { addWorkLog(input: Omit<WorkLogEntry, 'id' | 'createdAt'>): WorkLogEntry },
+  db: { addWorkLog(input: Omit<WorkLogEntry, 'id' | 'createdAt' | 'actorDetail'>): WorkLogEntry },
   stack: StackRecord,
   action: GuardAction,
   actor: GuardActor,

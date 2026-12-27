@@ -9,6 +9,7 @@ import type { DockerApi } from './docker.js';
 import { redactJsonResponses, stackRedactor } from './known-secrets.js';
 import { OperationConflictError, type OperationLockManager } from './locks.js';
 import { enforceGuard, type GuardAction } from './guard.js';
+import { requestScope } from './request-scope.js';
 import type { EventHub } from './sse.js';
 import type { StackUpdater } from './updater.js';
 import { fetchReleaseNotesPreview } from './watchers.js';
@@ -382,7 +383,23 @@ export function createAgentApiRouter(deps: {
       return c.json({ error: 'unsupported-action', action }, 400);
     };
     try {
-      return await deps.locks.withStackLock(stack.name, `agent-${action}`, run);
+      const res = await deps.locks.withStackLock(stack.name, `agent-${action}`, run);
+      // U05: what the agent changed, unless the action wrote its own row (backup, restore) or only looked. No queueId:
+      // queue.ts reads an agent row with the job's id as the agent's closing report.
+      if (res.status < 300 && !action.startsWith('health.') && !requestScope.getStore()?.logged) {
+        const on = params.newTag ? `${params.service ?? 'the first service'} to ${params.newTag}` : (params.command ?? params.service ?? params.container);
+        const known = await redactorFor(stack.name);
+        deps.db.addWorkLog({
+          queueId: null,
+          stackName: stack.name,
+          actor: 'agent',
+          provider: null,
+          outcome: 'info',
+          summary: known(deps.worker.scrubRunText(`Ran ${action}${on ? `: ${on}` : ''}`)),
+          details: null,
+        });
+      }
+      return res;
     } catch (err) {
       if (err instanceof OperationConflictError) return c.json({ error: err.message }, 409);
       throw err;

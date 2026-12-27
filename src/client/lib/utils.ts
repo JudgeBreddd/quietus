@@ -81,3 +81,8 @@ export async function copyText(text: string): Promise<boolean> {
     return false;
   }
 }
+
+/** U05: who did it and what set it off: "user · sam", "quietus · watcher:wud". Rows from before have no second part. */
+export function actorLabel(l: { actor: string; actorDetail: string | null }): string {
+  return l.actorDetail && l.actorDetail !== l.actor ? `${l.actor} · ${l.actorDetail}` : l.actor;
+}

@@ -158,6 +158,7 @@ export function defaultSettings(): QuietusSettings {
     gotifyToken: '',
     appriseUrl: '',
     heartbeatUrl: '',
+    weeklyDigest: false,
     trustProxyHeader: '',
     providerChain: DEFAULT_PROVIDER_CHAIN,
     apiTiers: DEFAULT_API_TIERS,
@@ -216,6 +217,18 @@ function readPendingList(json: unknown): PendingUpdate[] {
 export function pendingFor(stack: Pick<StackRecord, 'pendingUpdate' | 'pendingUpdates'> | null | undefined, serviceName: string): PendingUpdate | null {
   const list = stack?.pendingUpdates ?? (stack?.pendingUpdate ? [stack.pendingUpdate] : []);
   return list.find((p) => p.serviceName === serviceName) ?? null;
+}
+
+/** U05: a counted event on a work-log row: a verified backup, or the bytes a clean-up gave back. */
+export type WorkLogTally = 'backup-verified' | `reclaimed:${number}`;
+
+export interface WeekCounts {
+  updates: number;
+  rollbacks: number;
+  failedRollbacks: number;
+  agentJobs: number;
+  backups: number;
+  reclaimedBytes: number;
 }
 
 export class QuietusDB {
@@ -496,6 +509,14 @@ export class QuietusDB {
       this.sqlite.exec('ALTER TABLE backups ADD COLUMN forget_failures INTEGER NOT NULL DEFAULT 0');
     } catch {
       // Column already exists
+    }
+    for (const col of ['actor_detail', 'tally']) {
+      try {
+        // U05: what set the row off, and what the weekly digest counts.
+        this.sqlite.exec(`ALTER TABLE work_logs ADD COLUMN ${col} TEXT`);
+      } catch {
+        // Column already exists
+      }
     }
     for (const col of ['mounts_json', 'skipped_json']) {
       try {
@@ -1334,24 +1355,28 @@ export class QuietusDB {
     };
   }
 
-  addWorkLog(input: Omit<WorkLogEntry, 'id' | 'createdAt'>): WorkLogEntry {
-    // p17: the request that is running (if any) wrote a row of its own, so the failure-log middleware adds none.
-    if (input.outcome !== 'info') {
-      const scope = requestScope.getStore();
-      if (scope) scope.wrote = true;
+  /** `tally`: what the weekly digest counts and no other column says. */
+  addWorkLog({ tally, ...input }: Omit<WorkLogEntry, 'id' | 'createdAt' | 'actorDetail'> & { tally?: WorkLogTally }): WorkLogEntry {
+    // p17: the request that is running (if any) wrote a row of its own, so the action log adds none.
+    const scope = requestScope.getStore();
+    if (scope) {
+      scope.logged = true;
+      if (input.outcome !== 'info') scope.wrote = true;
     }
     const entry: WorkLogEntry = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
       ...input,
+      // U05: what set it off. Outside a request only Quietus's own timers act.
+      actorDetail: scope?.who ?? (input.actor === 'quietus' ? 'scheduler' : null),
       // C05 round 2: the one choke point for every work log writer: the name-pattern pass (NAME=value) on every line.
       summary: redactSecrets(input.summary),
       details: input.details === null ? null : redactSecrets(input.details),
     };
     this.sqlite
       .prepare(`
-        INSERT INTO work_logs (id, queue_id, stack_name, actor, provider, outcome, summary, details, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO work_logs (id, queue_id, stack_name, actor, provider, outcome, summary, details, created_at, actor_detail, tally)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         entry.id,
@@ -1363,6 +1388,8 @@ export class QuietusDB {
         entry.summary,
         entry.details,
         entry.createdAt,
+        entry.actorDetail,
+        tally ?? null,
       );
     return entry;
   }
@@ -1389,7 +1416,23 @@ export class QuietusDB {
       summary: String(r.summary),
       details: r.details ? String(r.details) : null,
       createdAt: String(r.created_at),
+      actorDetail: r.actor_detail ? String(r.actor_detail) : null,
     }));
+  }
+
+  /** U05: what the weekly digest reports. An agent's own closing row is left out: the updater wrote one for the same update. */
+  weekCounts(since: string): WeekCounts {
+    const rows = this.sqlite.prepare("SELECT outcome, tally FROM work_logs WHERE created_at > ? AND actor != 'agent'").all(since) as Array<{ outcome: string; tally: string | null }>;
+    const of = (outcome: WorkLogEntry['outcome']) => rows.filter((r) => r.outcome === outcome).length;
+    const jobs = this.sqlite.prepare('SELECT COUNT(*) AS n FROM work_queue WHERE finished_at > ? AND provider_used IS NOT NULL').get(since) as { n: number };
+    return {
+      updates: of('updated'),
+      rollbacks: of('rolled-back'),
+      failedRollbacks: of('rollback-failed'),
+      agentJobs: Number(jobs.n),
+      backups: rows.filter((r) => r.tally === 'backup-verified').length,
+      reclaimedBytes: rows.reduce((n, r) => n + (r.tally?.startsWith('reclaimed:') ? Number(r.tally.slice(10)) : 0), 0),
+    };
   }
 
   recordCircuitBreakerAttempt(stackName: string, kind: QueueItemKind): void {

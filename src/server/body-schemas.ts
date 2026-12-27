@@ -157,6 +157,8 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   appriseUrl: text,
   appriseStatus: webhookStatus,
   heartbeatUrl: text,
+  weeklyDigest: z.boolean(),
+  digestSentAt: text.nullable(),
   heartbeatStatus: webhookStatus,
   providerChain: z.array(
     z
