@@ -191,7 +191,7 @@ describe('R26: an alert that does not arrive is retried, written down and shown'
     answers.discord = [204];
     t.mock.method(globalThis, 'fetch', r.fakeFetch);
 
-    await updater.escalate(PAYLOAD);
+    await updater.escalate(PAYLOAD, 'update-failed');
 
     assert.deepEqual(r.db.getOverviewMetrics().notifyFailing, []);
   });

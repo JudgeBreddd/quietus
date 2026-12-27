@@ -80,6 +80,16 @@ If the proxy handles logins itself (Authelia, Tailscale), set `QUIETUS_TRUST_PRO
 
 **Set either variable only when port 8088 can be reached through the proxy alone.** Otherwise anyone who can reach the port can write the header themselves and is logged in.
 
+## Alerts on your phone
+
+Quietus can send notifications straight to a phone or browser, with no other app or account. Open it on that device, go to **Settings → Alerts on this device** and press **Turn on alerts**.
+
+- **It needs https.** Browsers refuse notifications from a plain `http://` address. Tailscale Serve (`tailscale serve --bg 8088`) or a reverse proxy gives you one.
+- **On an iPhone or iPad**, first add Quietus to the Home Screen (Share, then Add to Home Screen) and open it from there.
+- **The server needs to reach the internet:** an alert goes through the browser maker's push service (Apple, Google or Mozilla). It is encrypted for your device, so they see that something was sent, and when, but not what.
+
+An alert names the stack and what it needs, never a reason, a log line or a command. Problems and approvals are on; updates and fixes that worked are off until you switch them on. Each waits 10 seconds and is not sent if you deal with it or open the stack first. Signing out turns alerts off for that device.
+
 ## Socket proxy
 
 To avoid mounting the Docker socket, point `DOCKER_HOST` at a socket proxy, such as `tcp://socket-proxy:2375`. It needs `CONTAINERS`, `IMAGES`, `NETWORKS`, `VOLUMES`, `EXEC`, `INFO` and `POST`. With those allowed Quietus can still create any container, so this narrows the access but does not make it harmless.

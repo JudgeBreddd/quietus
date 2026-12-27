@@ -33,6 +33,16 @@ export function mountClient(app: Hono, dist: string): void {
     serveStatic({ root }),
   );
   app.all('/app/*', (c) => c.text('Not found', 404));
+  // U08: the service worker that shows alerts. Asked for again each time, so an update of Quietus replaces it at once.
+  app.get(
+    '/sw.js',
+    async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'no-cache');
+    },
+    serveStatic({ root }),
+    (c) => c.text('Not found', 404),
+  );
   app.get('*', compress(), (c) => {
     c.header('Cache-Control', 'no-cache');
     return c.html(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'));

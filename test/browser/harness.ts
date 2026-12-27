@@ -56,6 +56,8 @@ export interface Seeded {
   dir: string;
   /** Every request path the browser made to this server, in order (set by the harness's server wrapper). */
   requests: string[];
+  /** Where each phone alert was sent; the push company is a stand-in that takes them all. */
+  pushed: string[];
   /** A session cookie for the admin, so a test can start logged in. */
   sessionToken: string;
   close(): Promise<void>;
@@ -127,7 +129,9 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     },
     owner: 'browser-test',
   });
-  const app = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, clientDist: buildClient() });
+  const pushed: string[] = [];
+  const push = { fetch: async (url: string | URL | Request) => (pushed.push(String(url)), new Response(null, { status: 201 })), sleep: async () => undefined };
+  const app = createApp({ push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, clientDist: buildClient() });
 
   let sessionToken = '';
   if (!opts.firstRun) {
@@ -153,6 +157,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     docker,
     dir,
     requests,
+    pushed,
     sessionToken,
     close: async () => {
       if ('closeAllConnections' in server) server.closeAllConnections();
@@ -267,6 +272,10 @@ export async function seriousA11y(page: Page): Promise<Array<{ id: string; impac
   await page.addScriptTag({ path: path.join(process.cwd(), 'node_modules', 'axe-core', 'axe.min.js') });
   return page.evaluate(async () => {
     const axe: { run(): Promise<{ violations: Array<{ id: string; impact: string | null; help: string; nodes: Array<{ target: unknown[] }> }> }> } = Reflect.get(globalThis, 'axe');
+    // A button that has just become usable is still fading in, and axe would read the half-faded colour.
+    await Promise.all(
+      document.getAnimations().filter((x) => x.playState === 'running' && x.effect?.getComputedTiming().endTime !== Infinity).map((x) => x.finished.catch(() => undefined)),
+    );
     return (await axe.run()).violations
       .filter((v) => v.impact === 'critical' || v.impact === 'serious')
       .map((v) => ({ id: v.id, impact: v.impact, help: v.help, count: v.nodes.length, targets: v.nodes.slice(0, 4).map((n) => String(n.target.join(' '))) }));

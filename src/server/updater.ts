@@ -13,6 +13,7 @@ import { pendingFor, type QuietusDB } from './db.js';
 import type { DockerApi } from './docker.js';
 import { OperationConflictError, OperationLockManager } from './locks.js';
 import { type EscalationPayload, sendEscalationNotification } from './notify.js';
+import type { PushAlerts, PushWord } from './push.js';
 import { redactSecrets } from './redact.js';
 import { isFloatingTag, noContainerReason, registryUpdateHeld } from './registry.js';
 import { diffServiceShapes, RedeployDriftError, type ServiceShapes } from './redeploy-guard.js';
@@ -125,7 +126,12 @@ export class StackUpdater {
   /** The UI address put in escalations; index.ts sets it from the config. */
   publicUrl = '';
   /** R05: how a rollback that could not restore its backup reaches a person (Discord / webhook). Tests replace it. */
-  escalate: (payload: EscalationPayload) => Promise<void> = (payload) => sendEscalationNotification(this.db.getSettings(), payload, { db: this.db });
+  escalate: (payload: EscalationPayload, word: PushWord) => Promise<void> = (payload, word) => {
+    void this.push?.raise(word, payload.stackName);
+    return sendEscalationNotification(this.db.getSettings(), payload, { db: this.db });
+  };
+  /** Alerts to a phone or browser; createApp sets it. */
+  push: Pick<PushAlerts, 'raise'> | null = null;
   private recipes: RecipeHooks | null = null;
   /** C05 plugs the agent in here: its recipe for a failed unattended update, already replayed clean on a fresh copy. */
   askAgent: ((stack: StackRecord, service: string) => Promise<Recipe | undefined>) | null = null;
@@ -604,8 +610,10 @@ export class StackUpdater {
     if (plan && 'hold' in plan) {
       // C01-ui P3-6: the reason and its way out, said once (the UI's hold line is the same sentence).
       const said = holdSentence(plan.hold, plan.wayOut);
-      if (!req.clicked) this.noteHeld(stack, serviceName, said);
+      const first = !req.clicked && this.noteHeld(stack, serviceName, said);
       this.setRecipeHold(stack.name, serviceName, { reason: plan.hold, wayOut: plan.wayOut });
+      const waits = () => Boolean(this.db.getStack(stack.name)?.pendingUpdates?.some((p) => p.serviceName === serviceName && p.recipeHold?.wayOut.includes('click')));
+      if (first && plan.wayOut.includes('click')) void this.push?.raise('approval', stack.name, waits);
       return { ok: false, rolledBack: false, backupId: null, message: said, held: said };
     }
     if (plan && 'needsApproval' in plan) {
@@ -624,7 +632,7 @@ export class StackUpdater {
     if (noRoom) {
       this.setRecipeHold(stack.name, serviceName, { reason: noRoom, wayOut: [] });
       if (!req.clicked && this.noteHeld(stack, serviceName, noRoom)) {
-        await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: `The update of ${serviceName} to ${newTag} waits: ${noRoom}. Nothing was stopped; it runs by itself once there is room.`, uiUrl: this.publicUrl }).catch(() => undefined);
+        await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: `The update of ${serviceName} to ${newTag} waits: ${noRoom}. Nothing was stopped; it runs by itself once there is room.`, uiUrl: this.publicUrl }, 'no-room').catch(() => undefined);
       }
       return { ok: false, rolledBack: false, backupId: null, message: noRoom, held: noRoom };
     }
@@ -763,7 +771,7 @@ export class StackUpdater {
         const said = withLeftOut(res).skippedNote;
         const t = redactSecrets(redact(said ? `${text} Backup: ${said}.` : text, plan.secrets));
         note(`Alert: ${t}`);
-        await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: t, uiUrl: this.publicUrl }).catch(() => undefined);
+        await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: t, uiUrl: this.publicUrl }, 'update-failed').catch(() => undefined);
       },
       log: (line) => note(`Update of ${subject}: ${line}`),
     });
@@ -1188,7 +1196,7 @@ export class StackUpdater {
             this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'error', summary: `Hold after failed rollback of ${serviceName} is incomplete`, details: pinMsg });
           }
           // One escalation, whoever started the update; a failed send must not hide the result.
-          await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: summary, workLogSummary: summary, workLogDetails: details, uiUrl: this.publicUrl }).catch(
+          await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: summary, workLogSummary: summary, workLogDetails: details, uiUrl: this.publicUrl }, 'rollback-failed').catch(
             () => undefined,
           );
           return { ok: false, rolledBack: false, backupId, logTail, escalated: true, message: `${msg} (rollback failed: backup ${backupId.slice(0, 8)} did not restore: ${restoreErr}; ${state})` };
@@ -1269,6 +1277,7 @@ export class StackUpdater {
             .join('\n') || null,
       }),
     );
+    void this.push?.raise('updated', stack.name);
     await step(`Pruning old backups of ${stack.name}`, () => this.backups.pruneRetention(stack));
     await step('Removing the compose edit backup', () => discardComposeEdit(edit));
     return { ok: true, rolledBack: false, backupId, message: `Updated ${serviceName} to ${newTag}` };

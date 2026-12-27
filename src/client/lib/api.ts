@@ -1,4 +1,5 @@
 import type { AlertChannelId } from '@shared/alert-channels';
+import type { PushState, PushSwitch } from '@shared/push';
 import type { ImportPreview, LoginResponse, MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '@shared/api';
 import type {
   BackupRecord,
@@ -44,6 +45,15 @@ export function setSessionEndedHandler(fn: (() => void) | null): void {
 }
 /** The calls that ask who you are or sign you in: a 401 there is a wrong password or no session yet, not a session that ended. */
 const AUTH_CALLS = new Set(['/api/auth/me', '/api/auth/login', '/api/auth/setup', '/api/auth/logout']);
+
+/** What each /api/push call takes and answers. The browser's address goes in the body, never the URL. */
+interface PushCalls {
+  state: [{ endpoint?: string }, PushState];
+  save: [{ endpoint: string; keys?: { p256dh: string; auth: string }; replaces?: string } & Partial<Record<PushSwitch, boolean>>, PushState];
+  off: [{ endpoint: string }, PushState];
+  test: [{ endpoint: string }, { ok: true }];
+  look: [{ what: string }, { ok: true }];
+}
 
 async function apiFetch<T>(url: string, init?: RequestInit, asked: ReadonlySet<string> = new Set()): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -180,6 +190,7 @@ export const api = {
       '/api/notifications/test',
       { method: 'POST', body: JSON.stringify({ target }) },
     ),
+  push: <K extends keyof PushCalls>(call: K, body: PushCalls[K][0]) => apiFetch<PushCalls[K][1]>(`/api/push/${call}`, { method: 'POST', body: JSON.stringify(body) }),
   previewImport: (doc: unknown) => apiFetch<ImportPreview>('/api/config/import/preview', { method: 'POST', body: JSON.stringify(doc) }),
   importConfig: (doc: unknown) =>
     apiFetch<{ ok: boolean; keptProtected: string[]; droppedSettings: string[] }>('/api/config/import', { method: 'POST', body: JSON.stringify(doc) }),
