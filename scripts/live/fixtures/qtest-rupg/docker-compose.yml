@@ -1,0 +1,26 @@
+# Live-check fixture for check-restore.sh (R05): a Postgres whose update to 19 cannot start on its 16 data, so the
+# rollback recreates it on 16 and loads the dump. qt_start fills in @QT_REGISTRY@. No network (trust auth, local only).
+# Every container and volume carries quietus-test=1 so cleanup can find it.
+services:
+  db:
+    image: @QT_REGISTRY@/postgres:16-alpine
+    network_mode: none
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    stop_grace_period: 5s
+    mem_limit: 256m
+    healthcheck:
+      # Over TCP: the server initdb starts first listens on the socket only, so this passes on the real server alone.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    labels:
+      quietus-test: "1"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+    labels:
+      quietus-test: "1"

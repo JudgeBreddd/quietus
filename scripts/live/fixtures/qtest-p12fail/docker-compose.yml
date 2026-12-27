@@ -1,0 +1,23 @@
+# Live-check fixture for check-failed-once.sh (phase 12, R02; qt_start fills in @QT_REGISTRY@). busybox 1.36 is
+# healthy; 1.37 fails its healthcheck on purpose, so every update to it fails and rolls back. No network at all.
+# Every container and volume carries quietus-test=1 so cleanup can find it.
+services:
+  app:
+    image: @QT_REGISTRY@/busybox:1.36
+    network_mode: none
+    command: ["sh", "-c", "echo qtest-marker > /data/marker.txt && exec sleep 86400"]
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD-SHELL", "! busybox | head -1 | grep -q 'v1[.]37'"]
+      interval: 2s
+      timeout: 2s
+      retries: 1
+    labels:
+      quietus-test: "1"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
+    labels:
+      quietus-test: "1"

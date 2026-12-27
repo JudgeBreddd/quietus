@@ -1,0 +1,14 @@
+# Live-check fixture for check-restore.sh (R05): a bind folder inside the run folder at /data, backed up with the sqlite
+# driver, so the restore empties and fills it from the test Quietus itself. Every container carries quietus-test=1.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    restart: always  # check-restore.sh 3b: a held stack's containers get restart policy no until the hold is cleared
+    mem_limit: 64m
+    network_mode: none  # no network: the host has few address pools left
+    labels:
+      quietus-test: "1"
+    volumes:
+      - ./data:/data

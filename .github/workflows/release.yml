@@ -1,0 +1,106 @@
+name: Release
+
+# A tag such as v0.1.0 publishes both images for amd64 and arm64. Nothing else publishes.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        name: The tag is on main and matches package.json
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          version=$(jq -r .version package.json)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::package.json says $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-ok" --jq '[.check_runs[] | select(.conclusion == "success")] | length')
+          [ "$ok" -gt 0 ] || { echo "::error::no green ci-ok on $GITHUB_SHA"; exit 1; }
+
+  build:
+    needs: check
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+        image: [quietus, quietus-agent]
+    # Each half is built and started on its own kind of machine, so arm64 is run, not emulated.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    env:
+      REF: ghcr.io/judgebreddd/${{ matrix.image }}:${{ needs.check.outputs.version }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          FILE: ${{ matrix.image == 'quietus-agent' && 'Dockerfile.agent' || 'Dockerfile' }}
+        run: >
+          docker build --pull -t "$REF" -f "$FILE"
+          --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --label "org.opencontainers.image.version=${{ needs.check.outputs.version }}"
+          --label "org.opencontainers.image.licenses=MIT" .
+      - name: Start it
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          if [ "$IMAGE" = quietus ]; then bash scripts/smoke-image.sh "$REF"
+          else docker run --rm "$REF" sh -c 'claude --version && codex --version'; fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: docker push "$REF"
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Join the two halves under one tag
+        run: |
+          for image in quietus quietus-agent; do
+            r=ghcr.io/judgebreddd/$image
+            docker buildx imagetools create -t "$r:$VERSION" -t "$r:${VERSION%.*}" -t "$r:latest" "$r:$VERSION-amd64" "$r:$VERSION-arm64"
+            docker buildx imagetools inspect "$r:$VERSION"
+          done
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

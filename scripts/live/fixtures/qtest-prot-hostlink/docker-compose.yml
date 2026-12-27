@@ -1,0 +1,12 @@
+# C05 round 5 P2-2 live fixture: binds <run>/ext-link/books writable; ext-link is a host symlink to prot-ext, in the run
+# folder outside every mount of the test Quietus, so only the host helper can resolve it. Must be refused.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - @QT_RUN_DIR@/ext-link/books:/books
+    labels:
+      quietus-test: "1"

@@ -1,0 +1,12 @@
+# C05 round 3 live fixture (P1-1): takes every mount of the protected qtest-prot's container with volumes_from
+# (writable by default). Must be refused while qtest-prot is protected; no container may start.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes_from:
+      - container:qtest-prot-app-1
+    labels:
+      quietus-test: "1"

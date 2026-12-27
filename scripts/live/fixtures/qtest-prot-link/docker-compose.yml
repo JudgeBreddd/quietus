@@ -1,0 +1,12 @@
+# C05 round 2 live fixture: ./link is a symlink check-protected.sh makes to qtest-prot's outside data, a path the
+# test Quietus cannot see (so the link looks dangling to it). Docker follows it; the guard must too, and refuse.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - ./link:/books
+    labels:
+      quietus-test: "1"

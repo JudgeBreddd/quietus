@@ -1,0 +1,477 @@
+export type UpdateTier = 'unassigned' | 'auto-all' | 'auto-minor' | 'agent-only' | 'pinned';
+
+export type ApiAccessTier = 'L0' | 'L1' | 'L2' | 'L3';
+
+export type BackupBackend = 'zstd' | 'restic';
+
+export type BackupDriver = 'auto' | 'postgres' | 'mysql' | 'sqlite' | 'volume-tar' | 'custom' | 'none';
+
+export type WatcherKind = 'wud' | 'diun' | 'custom';
+
+/** Who found a pending update: a watcher, or Quietus's own registry check of a floating tag (C03). */
+export type UpdateSource = WatcherKind | 'registry';
+
+export interface DetectedWatcher {
+  kind: 'wud' | 'diun' | 'watchtower';
+  containerName: string;
+  stackName: string;
+  image: string;
+  state: string;
+}
+
+export interface StackFileItem {
+  relPath: string;
+  sizeBytes: number;
+  isCompose: boolean;
+  isEnv: boolean;
+}
+
+export interface StackImageInfo {
+  id: string;
+  repoTags: string[];
+  sizeBytes: number;
+  inUseBy: string[];
+  createdAt: string;
+  /** R22: why the server keeps this image (pinned, or a service's current or previous image); no Delete while set. */
+  reservedReason?: string | null;
+}
+
+export interface ComposeTemplate {
+  id: string;
+  name: string;
+  description: string;
+  composeYaml: string;
+  envTemplate: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OperatorApiScope = 'read' | 'tags-and-tiers' | 'lifecycle-ops' | 'full-access';
+
+export interface OperatorApiKeyRecord {
+  id: string;
+  name: string;
+  prefix: string;
+  scope: OperatorApiScope;
+  allowEnvAccess: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export type SandboxDriver = 'sibling-container' | 'sbx-microvm';
+
+export type ThemeId = 'sisyphus' | 'obsidian' | 'duskwood' | 'midnight' | 'forest' | 'daylight';
+
+export type QueueItemKind = 'health-fix' | 'major-update' | 'manual-task';
+
+/**
+ * `declined`: the agent looked and chose to leave the stack as it was (e.g. a risky major update), with its reason.
+ * `deferred` (R15): the 24-hour breaker refused it for now; it becomes pending at `deferredUntil`.
+ */
+export type QueueItemStatus = 'pending' | 'running' | 'resolved' | 'declined' | 'escalated' | 'cancelled' | 'deferred';
+
+export interface ContainerRecord {
+  id: string;
+  name: string;
+  stackName: string;
+  serviceName: string;
+  image: string;
+  /** The image id the container runs (Docker's ImageID); stored per service on each sync (service_images, C01 round 4). */
+  imageId?: string;
+  currentTag: string;
+  state: string;
+  health: string;
+  exitCode: number | null;
+  diagnosis: string | null;
+  startedAt: string | null;
+  composeFile: string | null;
+  ports: string[];
+  /** `name` is the volume's name for a named volume (R05: a volume restore mounts it alone by name); `readOnly` only when it is. */
+  mounts: Array<{ source: string; destination: string; type: string; name?: string; readOnly?: boolean }>;
+  envHints: Record<string, string>;
+  labels: Record<string, string>;
+  lastSeenAt: string;
+  /** C03: set on the UI's stack list only: the image runs a floating tag, pinned by Quietus or not (registry.ts imageFloats). */
+  floating?: boolean;
+}
+
+export type BackupSchedule = 'off' | 'every-12h' | 'daily-03' | 'weekly-sun-03';
+
+export interface StackRecord {
+  name: string;
+  tier: UpdateTier;
+  tags: string[];
+  apiTier: ApiAccessTier;
+  composeFile: string | null;
+  composeOverride: string | null;
+  backupDriver: BackupDriver;
+  backupSchedule: BackupSchedule;
+  lastScheduledBackupAt: string | null;
+  customBackupCmd: string | null;
+  customRestoreCmd: string | null;
+  retentionCount: number;
+  httpProbeUrl: string | null;
+  logRegex: string | null;
+  startupGraceSec: number;
+  failureThreshold: number;
+  runbook: string;
+  /** The first of pendingUpdates (null when none): what a one-update view (the stack row, the Update click) shows. */
+  pendingUpdate: PendingUpdate | null;
+  /**
+   * R14: one pending update per service, in the order they arrived. Writing `pendingUpdate` replaces that service's
+   * entry (null clears them all); `pendingUpdates` replaces the list. Absent on a record not read from the database.
+   */
+  pendingUpdates?: PendingUpdate[];
+  /** The last failed update per service (R02): automatic paths never try that tag (and digest) again; a success of that service clears its entry. */
+  failedUpdates?: FailedUpdate[];
+  /** Volumes of another Compose project an operator confirmed this stack may use (r01b); `up` treats them as its own. */
+  confirmedForeignVolumes?: string[];
+  /** R05: the stack is held after a failed rollback (see StackHold); null or absent when not held. */
+  hold?: StackHold | null;
+  /**
+   * R11: containers the operator stopped (container name -> when, ISO time); absent when none is. The monitor leaves a
+   * marked container alone until it starts again, and nothing automatic updates the stack while any is marked.
+   */
+  operatorStopped?: Record<string, string>;
+  containers: ContainerRecord[];
+  updatedAt: string;
+}
+
+export interface PendingUpdate {
+  serviceName: string;
+  containerName: string;
+  currentTag: string;
+  newTag: string;
+  semverDiff: 'patch' | 'minor' | 'major' | 'digest' | 'unknown';
+  watcher: UpdateSource;
+  detectedAt: string;
+  /** The new image's digest when the watcher sent one (WUD `result.digest`, Diun `digest`): tells two builds of one floating tag apart. */
+  digest?: string;
+  /**
+   * C01 round 3: set while a rehearsal recipe holds this update (draft, stale, costly, unparseable, ...), cleared when
+   * the update runs. `wayOut`: what releases it: rehearse (prove the recipe again), click (the owner's Update click
+   * accepts the costs), delete (delete the recipe; always possible).
+   */
+  recipeHold?: { reason: string; wayOut: RecipeWayOut[]; at: string };
+  /**
+   * C03: set on read (never stored) for a pending update from Quietus's own registry check that has no digest: why
+   * nothing applies it, the owner's click included. One with a digest is applied by repo@digest and has none.
+   */
+  heldReason?: string;
+  /**
+   * c04-ui round 2 P3: set on read for the UI (never stored): the recipe this update would replay costs something, so
+   * the button says Review and approve. Only the label; the click's 409 needsApproval is what decides.
+   */
+  recipeCosts?: boolean;
+}
+
+export type RecipeWayOut = 'rehearse' | 'click' | 'delete';
+
+export interface FailedUpdate {
+  serviceName: string;
+  tag: string;
+  /** The digest that failed, when known; a later image under the same tag with another digest is tried (R02). */
+  digest?: string;
+  failedAt: string;
+  /** 'interrupted' while the update runs: a Quietus restart mid-update leaves it, so the update is not retried on its own. */
+  message: string;
+}
+
+export interface BackupRecord {
+  id: string;
+  stackName: string;
+  driver: BackupDriver;
+  backend: BackupBackend;
+  fromTag: string;
+  location: string;
+  sizeBytes: number;
+  createdAt: string;
+  verified: boolean;
+  /**
+   * What the backup was taken from (R05): the service and container, and for a folder backup the mount (destination in
+   * the container, source on the host). A restore empties and refills only this mount, and refuses when the service now
+   * mounts something else there. Absent on records from before R05.
+   */
+  target?: BackupTarget;
+  /**
+   * R07: a folder backup saves every writable folder mount of the stack, one archive each (`file`, beside the
+   * manifest the location names). Absent on records from before R07, which hold the one mount in `target`.
+   */
+  mounts?: BackupMount[];
+  /** R07: the writable mounts this backup did not save, and why; a restore leaves them as they are. */
+  skipped?: BackupSkipped[];
+  /** R07 P3-7: failed Restic forgets of this record's snapshot; at FORGET_TRIES Quietus stops trying and says so once. */
+  forgetFailures?: number;
+}
+
+/** R07 P3-7: failed Restic forgets of one record before Quietus stops retrying it (round 3: the backup row can retry). */
+export const FORGET_TRIES = 5;
+
+/** Quietus gave up forgetting this record's snapshot: the backup row says so and shows Retry forget. */
+export function forgetGaveUp(b: Pick<BackupRecord, 'forgetFailures'>): boolean {
+  return (b.forgetFailures ?? 0) >= FORGET_TRIES;
+}
+
+export interface BackupTarget {
+  service: string;
+  container: string;
+  destination?: string;
+  source?: string;
+}
+
+export interface BackupMount {
+  service: string;
+  container: string;
+  destination: string;
+  source: string;
+  /** The archive's file name in the backup folder. */
+  file: string;
+  /** Size of the folder when measured, before compression; null when it could not be measured (copied with no limit set). */
+  bytes: number | null;
+  /** True when the folder was empty (checked on the mount itself): the archive holds only the folder's own entry. */
+  empty?: boolean;
+}
+
+export interface BackupSkipped {
+  service: string;
+  destination: string;
+  source: string;
+  /** Measured size; null when not measured (a database stack) or the measure ran out of time. */
+  bytes: number | null;
+  reason: string;
+}
+
+/** Set when a rollback failed (R05): nothing automatic starts or updates the stack until an operator clears it. */
+export interface StackHold {
+  reason: string;
+  since: string;
+  /**
+   * R05 P2-3: containers left stopped under the hold, with the restart policy each had before Quietus set it to `no`
+   * (so a Docker restart does not start them on half-restored data). Clearing the hold gives each its policy back.
+   */
+  restartPolicies?: Record<string, string>;
+}
+
+export interface QueueItem {
+  id: string;
+  stackName: string;
+  containerName: string | null;
+  kind: QueueItemKind;
+  status: QueueItemStatus;
+  summary: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+  providerUsed: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+  /** Who queued it (C05, c02 review P3-4): the worker's refusal names the real caller. Absent on rows from before. */
+  actor?: 'admin' | 'operator' | 'agent' | 'scheduler' | 'watcher';
+  /** R15: when a deferred item may run (the breaker's window for its stack and kind ends). Null otherwise. */
+  deferredUntil?: string | null;
+}
+
+export interface WorkLogEntry {
+  id: string;
+  queueId: string | null;
+  stackName: string;
+  actor: 'quietus' | 'agent' | 'user';
+  provider: string | null;
+  outcome: 'info' | 'updated' | 'fixed' | 'declined' | 'rolled-back' | 'rollback-failed' | 'escalated' | 'error';
+  summary: string;
+  details: string | null;
+  createdAt: string;
+}
+
+export interface ProviderEntry {
+  id: string;
+  provider: 'claude' | 'codex' | 'agy';
+  model: string;
+  effort: 'low' | 'medium' | 'high';
+  enabled: boolean;
+  authMode: 'api-key' | 'oauth-mount';
+  authPathOrEnv: string;
+  sandboxImage: string;
+}
+
+export interface ApiTierPolicy {
+  tier: ApiAccessTier;
+  label: string;
+  description: string;
+  allowedActions: string[];
+  allowlistedCommands: string[];
+}
+
+export interface LabelRule {
+  id: string;
+  labelKey: string;
+  matchValue?: string;
+  badge: string;
+}
+
+export interface LabelMacro {
+  id: string;
+  name: string;
+  action: 'set' | 'remove';
+  entries: string[];
+  createdAt: string;
+}
+
+/** R34: `writer` (a stack) may mount, writable, the data of `target`: a protected stack's name, or a folder's absolute path. */
+export interface TrustedWriter {
+  writer: string;
+  target: string;
+}
+
+export interface QuietusSettings {
+  theme: ThemeId;
+  watcherKind: WatcherKind;
+  watcherWebhookSecret: string;
+  /** R21: also accept the webhook secret as ?secret= in the URL (it then shows up in proxy and access logs). Off by default. */
+  webhookSecretInQuery: boolean;
+  wudApiUrl: string;
+  operatorApiEnabled: boolean;
+  backupBackend: BackupBackend;
+  resticRepo: string;
+  resticPasswordEnv: string;
+  defaultRetentionCount: number;
+  /** R05: minutes a restore's load may take before it is stopped and the stack held. */
+  restoreTimeoutMin: number;
+  /**
+   * R05 P2-4: container names a folder restore may leave running when they mount / or Docker's data root read-only
+   * (monitors such as cAdvisor); any other reader above the folder refuses the restore. Empty by default.
+   */
+  restoreAllowedReaders: string[];
+  /** R34: the stacks the owner lets write to protected data, one pair each. Empty by default: every other writer is refused. */
+  trustedWriters: TrustedWriter[];
+  /**
+   * R07: the largest folder (GB) a backup copies; a bigger one not tagged `backup:skip=<path>` fails the backup before
+   * anything is copied. 0 = no limit.
+   */
+  backupMountMaxGb: number;
+  /** C03: tags that move (`latest`, `stable`, ...); a tag without a digit or a bare major (`15`) floats too. Checked against the registry by digest. */
+  floatingTags: string[];
+  defaultStartupGraceSec: number;
+  defaultFailureThreshold: number;
+  maxBatchSize: number;
+  maxAttemptsPer24h: number;
+  maxTurnsPerAttempt: number;
+  /** C05: how long a rehearsal token (one copy's agent) stays valid, in minutes. */
+  agentMaxMinutes: number;
+  /** C05: how many recipes one agent session may submit for a replay on a fresh copy. */
+  agentMaxAttempts: number;
+  /** C05: after an unattended update failed twice, send an agent at a copy by itself. Off by default; the owner's own "send an agent" is not gated by it. */
+  agentOnFailedUpdate: boolean;
+  /** U02: Quietus logs what it would have done and does nothing by itself; the owner's own clicks still run. On for a new install (index.ts). */
+  watchOnly: boolean;
+  sandboxDriver: SandboxDriver;
+  systemPrompt: string;
+  discordWebhookUrl: string;
+  genericWebhookUrl: string;
+  discordWebhookStatus?: { ok: boolean; at: string; message: string } | null;
+  genericWebhookStatus?: { ok: boolean; at: string; message: string } | null;
+  trustProxyHeader: string;
+  providerChain: ProviderEntry[];
+  apiTiers: ApiTierPolicy[];
+  pinnedImages?: string[];
+  labelRules?: LabelRule[];
+  /** Rehearsal (C01). Scratch dir for copies and dumps; '' = rehearsals off. */
+  rehearsalDir?: string;
+  rehearsalCopyMaxMb?: number;
+  rehearsalSettleMaxS?: number;
+  rehearsalFastfailS?: number;
+  rehearsalAllowHosts?: string[];
+  rehearsalNetworkDefault?: 'sealed' | 'downloads' | 'open';
+  /** Env name words that mark a credential (`|`-separated, case-insensitive): open mode refused, values redacted. */
+  rehearsalSecretNames?: string;
+  /** Rule A: hash sqlite files before and after a copy; unchanged = the result counts. */
+  rehearsalSqliteHashCheck?: boolean;
+  /** Rule B: stacks whose redis/valkey/keydb holds primary data (not rehearsed instead of started empty). */
+  rehearsalRedisPrimaryStacks?: string[];
+  /** Rule B: a redis cache started empty: 'note' (default) passes with a note; 'advisory' never counts toward an auto-update. */
+  rehearsalRedisCache?: 'note' | 'advisory';
+  /** D5: a recipe with costs waits for an owner click ('wait') or runs with a notice listing them ('warn'); a protected stack always waits. */
+  costlyRecipePolicy?: 'wait' | 'warn';
+  /** C04: a live update replays a recipe only when its rehearsal passed less than this many hours ago. */
+  rehearsalMaxAgeH?: number;
+  /** C04: regexes (case-insensitive) on a failed live update's log that skip the one retry (the ladder). */
+  ladderStopPatterns?: string[];
+  /** IPv4 range rehearsal networks take their /27 subnets from. */
+  rehearsalSubnetPool?: string;
+}
+
+/** U02: one line of the startup check, in plain words. */
+export interface SetupCheck {
+  id: 'docker' | 'stacks' | 'backups' | 'agent-image';
+  ok: boolean;
+  message: string;
+}
+
+export interface OverviewMetrics {
+  totalContainers: number;
+  unassignedStacks: number;
+  pendingUpdates: number;
+  /** An enabled agent provider has its key (api-key) or its login mount (oauth-mount), so an agent can actually run. */
+  providerReady: boolean;
+  /** R26: the configured alert channels whose last message did not arrive ("Discord", "the generic webhook"); empty when alerts get through. */
+  notifyFailing: string[];
+  backupTotalBytes: number;
+  /** Stacks keeping more than PILE_UP_LIMIT restore points or Restic snapshots: old backups are not being removed. */
+  backupPileUp: Array<{ stack: string; records: number; snapshots: number | null }>;
+  backupCount: number;
+  dailySeries: Array<{
+    day: string;
+    healthyPct: number;
+    autoUpdates: number;
+    agentFixes: number;
+    escalations: number;
+  }>;
+}
+
+export type HostImageStatus = 'in-use' | 'reserved' | 'unused-tagged' | 'dangling';
+
+export interface HostImageInfo {
+  id: string;
+  repoTags: string[];
+  sizeBytes: number;
+  createdAt: string;
+  inUseBy: string[];
+  status: HostImageStatus;
+  referencedByStacks: string[];
+  reservedReason: string | null;
+  pinned: boolean;
+}
+
+/** An anonymous volume (Docker made it for an image's VOLUME folder) that no container uses, running or stopped. */
+export interface OrphanVolumeInfo {
+  name: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface ContainerResourceStats {
+  containerId: string;
+  containerName: string;
+  stackName: string;
+  cpuPercent: number;
+  memUsedBytes: number;
+  memLimitBytes: number;
+  writableBytes: number;
+  volumeBytes: number;
+}
+
+export interface StackResourceStats {
+  stackName: string;
+  cpuPercent: number;
+  memUsedBytes: number;
+  volumeBytes: number;
+  writableBytes: number;
+}
+
+export interface FleetStatsSnapshot {
+  updatedAt: string;
+  byContainer: Record<string, ContainerResourceStats>;
+  byStack: Record<string, StackResourceStats>;
+}

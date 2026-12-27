@@ -1,0 +1,15 @@
+# Live-check fixture for check-floating.sh: a floating tag (`latest`) from the throwaway fixture registry.
+# busybox 1.35 fails its healthcheck on purpose (the update the scheduler must roll back).
+services:
+  app:
+    image: @QT_REGISTRY@/busybox:latest
+    command: ["sleep", "86400"]
+    network_mode: none
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD-SHELL", "! busybox | head -1 | grep -q 'v1[.]35'"]
+      interval: 2s
+      timeout: 2s
+      retries: 1
+    labels:
+      quietus-test: "1"

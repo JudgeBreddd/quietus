@@ -1,0 +1,14 @@
+# Live-check fixture for check-restore.sh (R05): two binds, one nested under the other (/data and /data/media), both
+# under ../rshared. A restore of /data must refuse, so media is never emptied. Every container carries quietus-test=1.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    mem_limit: 64m
+    network_mode: none  # no network: the host has few address pools left
+    labels:
+      quietus-test: "1"
+    volumes:
+      - ../rshared/nest:/data
+      - ../rshared/nest/media:/data/media

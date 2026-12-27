@@ -1,0 +1,30 @@
+# Live-check fixture (qt_start fills in @QT_REGISTRY@): MariaDB 11 with a random root password and a non-root app user,
+# so a rehearsal dumps and loads as that user. Every object carries quietus-test=1 so cleanup can find it.
+services:
+  db:
+    image: @QT_REGISTRY@/mariadb:11
+    stop_grace_period: 5s
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_USER: qtapp
+      MARIADB_PASSWORD: qtest-reh-maria-pass-4c2e
+      MARIADB_DATABASE: qtapp
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    labels:
+      quietus-test: "1"
+    volumes:
+      - data:/var/lib/mysql
+
+volumes:
+  data:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

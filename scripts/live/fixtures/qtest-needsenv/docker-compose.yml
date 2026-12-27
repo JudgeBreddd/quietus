@@ -1,0 +1,53 @@
+# Live-check fixture for C04 (check-apply-recipe.sh, check-apply-forced-fail.sh; qt_start fills in @QT_REGISTRY@):
+# an app built locally from qtest-needsenv-image (tags qtest-needsenv:1 and :2, pushed to the throwaway fixture
+# registry so they have digests) and a Postgres sidecar the checks seed with rows. v2 exits 1 unless NEW_FLAG=1 (read
+# from conf/app.env, bind-mounted at /conf), and exits 1 while /data/fail-live exists. The check writes conf/app.env
+# (NEW_FLAG=0) into its run copy before the first up, and a .env with the same line (read only by check-recipe-dotenv.sh).
+# Own network pinned to 10.213.0.0/27; every container, network and volume carries quietus-test=1.
+services:
+  app:
+    image: @QT_REGISTRY@/qtest-needsenv:1
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /data/seed"]
+      interval: 2s
+      timeout: 2s
+      retries: 3
+    labels:
+      quietus-test: "1"
+    volumes:
+      - appdata:/data
+      - ./conf:/conf
+
+  db:
+    image: @QT_REGISTRY@/postgres:16-alpine
+    stop_grace_period: 5s
+    environment:
+      POSTGRES_USER: qtest
+      POSTGRES_PASSWORD: qtest-needsenv-db-pass-41c9
+      POSTGRES_DB: qtest
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qtest -d qtest"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+    labels:
+      quietus-test: "1"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  appdata:
+    labels:
+      quietus-test: "1"
+  pgdata:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"
+    ipam:
+      config:
+        - subnet: 10.213.0.0/27

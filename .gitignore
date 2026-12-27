@@ -1,0 +1,14 @@
+node_modules/
+dist/
+data/
+backups/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.DS_Store
+*.log
+_private/
+test-output/
+.pnpm-store/

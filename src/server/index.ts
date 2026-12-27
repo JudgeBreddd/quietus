@@ -1,0 +1,82 @@
+import { serve } from '@hono/node-server';
+import { wireAskAgent } from './agent-session.js';
+import { createApp } from './app.js';
+import { fileGuardNote, reportForeignOverrides } from './guard.js';
+import { schedulersOff, startBackground } from './background.js';
+import { BackupManager } from './backups.js';
+import { dataSnapshot } from './data-check.js';
+import { loadConfig } from './config.js';
+import { QuietusDB } from './db.js';
+import { DockerClient } from './docker.js';
+import { IdempotencyCache, OperationLockManager } from './locks.js';
+import { HealthMonitor } from './monitor.js';
+import { WorkQueueWorker } from './queue.js';
+import { dockerCli } from './rehearsal/helper.js';
+import { RecipeStore } from './rehearsal/recipe.js';
+import { liveProof } from './rehearsal/runner.js';
+import { SANDBOX_API_ALIAS } from './sandbox.js';
+import { EventHub } from './sse.js';
+import { StackUpdater } from './updater.js';
+
+// P15-0: read before anything else, so a mistyped QUIETUS_SCHEDULERS stops the start before any boot work.
+const off = schedulersOff();
+const cfg = loadConfig();
+const db = new QuietusDB(cfg.dbPath, cfg.trustProxyHeader, { watchOnly: true });
+const docker = new DockerClient(cfg.dockerSocket, () => db.listStacks(), {
+  declared: db,
+  note: fileGuardNote(db),
+  trustedWriters: () => db.getSettings().trustedWriters,
+});
+// C01-ui final: the stack locks go in before anything (scheduler, boot sweep, a route) can start a stack; unwired, every up refuses.
+const locks = new OperationLockManager();
+docker.setStackLocks(locks);
+// C02 fix round, ROOT B: a stored compose override outside its stack's folder is ignored from now on; say so once per boot.
+for (const name of reportForeignOverrides(db, cfg.stacksDir)) console.warn(`[quietus] ignoring the compose override of ${name}: it is outside its folder`);
+void docker.checkOwnStacksMount(cfg.stacksDir).then((r) => (r.ok ? r.warning && console.warn(`[quietus] ${r.warning}`) : console.error(`[quietus] ${r.message}`)));
+// C05 round 3 P2-5: read every protected stack's compose config once now, so a broken one shows in its work log at startup.
+void docker.checkProtectedConfigs(cfg.stacksDir).catch((e: unknown) => console.error(`[quietus] could not read the protected stacks' compose configs: ${e instanceof Error ? e.message : String(e)}`));
+const backups = new BackupManager(db, docker, cfg.backupsDir);
+backups.noteEveryMountOnce();
+const updater = new StackUpdater(db, docker, backups, cfg.stacksDir, undefined, locks);
+updater.publicUrl = cfg.publicUrl;
+// Spec a9: before an auto-update the stack's latest recipe decides (stale, unsupported or costly = the owner's call).
+updater.useRecipes({
+  store: new RecipeStore(db.sqlite),
+  liveProof: (stack, service, from) => liveProof(dockerCli, cfg.stacksDir, stack, service, db.getSettings().rehearsalSecretNames, from),
+  policy: () => db.getSettings().costlyRecipePolicy ?? 'wait',
+  dataCheck: (stack) => dataSnapshot(docker, stack),
+});
+const events = new EventHub();
+const idempotency = new IdempotencyCache();
+// The sandbox reaches Quietus by this alias on its own per-run network (sandbox.ts), never through the host.
+const internalApiUrl = `http://${SANDBOX_API_ALIAS}:${cfg.port}`;
+const worker = new WorkQueueWorker(db, docker, updater, events, internalApiUrl, cfg.publicUrl);
+const monitor = new HealthMonitor(db, docker, updater, () => events.broadcast('state', { at: Date.now() }), cfg.stacksDir);
+
+const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, agentSessions, recipes } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor });
+// C05 step 4: the failure ladder asks an agent on a copy, only with `agentOnFailedUpdate` on and a provider that can run.
+wireAskAgent(updater, agentSessions, recipes, db);
+
+// Before anything can start an update: queue updates a stop cut off (once each, R02).
+updater.reportInterruptedUpdates();
+// Every startup sweep and timer is started here, or none of them with QUIETUS_SCHEDULERS=off (read first thing, above).
+await startBackground({
+  stacksDir: cfg.stacksDir,
+  windowTickMs: cfg.windowTickMs,
+  db,
+  docker,
+  locks,
+  monitor,
+  worker,
+  backups,
+  updater,
+  run: dockerCli,
+  changed: () => events.broadcast('state', { at: Date.now() }),
+  refreshStatsCache,
+  syncWud: () => syncWudFromApi(undefined, false),
+  checkFloatingTags,
+}, off);
+
+serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info) => {
+  console.log(`Quietus listening on http://${info.address}:${info.port} | Silence is the baseline.`);
+});

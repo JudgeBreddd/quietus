@@ -1,0 +1,30 @@
+# Live-check fixture for check-restore.sh (R05): the qtest-rpg Postgres with a non-default POSTGRES_USER, so the restore's
+# psql runs as that role, not as postgres. Every container, network and volume carries quietus-test=1.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_USER: qtestowner
+      POSTGRES_DB: qtestdb
+    stop_grace_period: 5s
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qtestowner -d qtestdb"]  # TCP: the image's init server listens on the socket only
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    labels:
+      quietus-test: "1"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

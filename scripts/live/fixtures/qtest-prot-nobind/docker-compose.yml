@@ -1,0 +1,9 @@
+# C05 round 6 live fixture: a start with no bind or volume. Comes Up without a host helper run.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    labels:
+      quietus-test: "1"

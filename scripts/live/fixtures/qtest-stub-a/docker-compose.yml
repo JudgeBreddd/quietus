@@ -1,0 +1,13 @@
+# Live-check fixture for check-agent-sandbox.sh. The check replaces the canary placeholder (here and in secrets.env) with a random
+# secret that must never reach the stub agent. Every container carries quietus-test=1. No network: the host's default address pool is nearly full.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "echo qtest-stub-a up && exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    env_file: secrets.env
+    environment:
+      QTEST_API_TOKEN: "@QT_CANARY@"
+    labels:
+      quietus-test: "1"

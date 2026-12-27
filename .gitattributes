@@ -1,0 +1,3 @@
+# DUWOP-pinned files (duwop-source.json) hash the same on every checkout.
+/src/client/components/ui/*.tsx text eol=lf
+/src/client/themes/*.css text eol=lf

@@ -1,0 +1,18 @@
+# The default rules, less the made-up values below. Each is matched whole, so any other key in the same file still fails.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up values in tests and fixtures"
+regexTarget = "secret"
+regexes = [
+  '''^Hunter2-db-pass-9c1e$''',
+  '''^abcdefgh12345678$''',
+  '''^ghp_abc123def$''',
+  '''^qtest-api-key-91be04$''',
+  '''^qtest-api-key-canary-5d21$''',
+  '''^qtest-p12my-pass-4c7e$''',
+  '''^qtest-reh-db-pass-7f3a91$''',
+  '''^qtest-reh-maria-pass-4c2e$''',
+  '''^wrong-secret-0123456789$''',
+]

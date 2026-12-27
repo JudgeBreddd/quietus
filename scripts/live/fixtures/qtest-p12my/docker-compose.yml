@@ -1,0 +1,28 @@
+# Live-check fixture for check-round-trip.sh (phase 12): MySQL 8 with no network (loopback only), a random root
+# password and a non-root app user, so Quietus dumps and loads as that user. Every object carries quietus-test=1.
+services:
+  db:
+    image: mysql:8
+    network_mode: none
+    stop_grace_period: 5s
+    mem_limit: 768m
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_USER: qtapp
+      MYSQL_PASSWORD: qtest-p12my-pass-4c7e
+      MYSQL_DATABASE: qtapp
+    healthcheck:
+      # The init server runs with networking off, so a TCP ping answers only once the real server is up.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+    labels:
+      quietus-test: "1"
+    volumes:
+      - data:/var/lib/mysql
+
+volumes:
+  data:
+    labels:
+      quietus-test: "1"

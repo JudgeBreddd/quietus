@@ -1,0 +1,11 @@
+# C05 round 2 live fixture: the same folder as qtest-prot-reader, writable. Must be refused while qtest-prot is protected.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - @QT_RUN_DIR@/prot-ext/books:/books
+    labels:
+      quietus-test: "1"

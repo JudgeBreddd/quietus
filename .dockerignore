@@ -1,0 +1,15 @@
+.pnpm-store
+data
+backups
+test-output
+_private
+node_modules
+dist
+.git
+.env
+*.db
+*.db-shm
+*.db-wal
+*.log
+# Typed against test/helpers, which the image does not copy; scripts/e2e-inner-build.ts transpiles it at run time.
+scripts/e2e-inner.ts

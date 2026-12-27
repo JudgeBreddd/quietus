@@ -1,0 +1,30 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { serveStatic } from '@hono/node-server/serve-static';
+import type { Hono } from 'hono';
+import { compress } from 'hono/compress';
+
+/**
+ * X15: serve the built client from `dist`. Scripts and styles are compressed and cached for a year (Vite names them by
+ * content hash); index.html is compressed and never cached, so a new deploy is picked up on the next load; a missing
+ * file under /assets is a 404, not the HTML page (a stale tab then fails to fetch a script instead of parsing HTML).
+ * Compression is on these routes only: the API and its event stream are untouched.
+ */
+export function mountClient(app: Hono, dist: string): void {
+  const root = path.relative(process.cwd(), dist) || '.';
+  app.use(
+    '/assets/*',
+    compress(),
+    async (c, next) => {
+      await next();
+      // Only a file that was found: serveStatic falls through for a missing one, which then 404s below.
+      if (c.res.status === 200) c.header('Cache-Control', 'public, max-age=31536000, immutable');
+    },
+    serveStatic({ root }),
+  );
+  app.all('/assets/*', (c) => c.text('Not found', 404));
+  app.get('*', compress(), (c) => {
+    c.header('Cache-Control', 'no-cache');
+    return c.html(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'));
+  });
+}

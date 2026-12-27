@@ -1,0 +1,21 @@
+# C05 round 2 live fixture: a local named volume that is really a bind (type none, o bind, device = qtest-prot's
+# outside data). Must be refused while qtest-prot is protected; no volume may be created.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - books:/books
+    labels:
+      quietus-test: "1"
+volumes:
+  books:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: @QT_RUN_DIR@/prot-ext/books
+    labels:
+      quietus-test: "1"

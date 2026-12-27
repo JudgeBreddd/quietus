@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces the run before it. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm run lint
+      - name: Scan for local machine paths
+        run: pnpm run check:paths
+      - name: No 'as unknown as' casts in tests
+        run: pnpm run check:casts
+      - name: Typecheck and build
+        run: pnpm run build
+      - name: Unit and API tests, with the coverage and test-count floors
+        run: pnpm run test:unit
+      - name: Known holes in the packages Quietus ships
+        run: pnpm audit --prod --audit-level high
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright-core install --with-deps chromium
+      - name: The screens in a real Chromium, at 1440 and 390 px
+        run: pnpm run test:browser
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: screenshots
+          path: test-output/screenshots
+          if-no-files-found: ignore
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Secret scan of every commit (gitleaks)
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the image
+        run: QT_IMAGE=quietus:ci bash -c 'source scripts/live/lib.sh && qt_build'
+      - name: Start it and wait for /api/health
+        run: bash scripts/smoke-image.sh quietus:ci
+      - name: Build the agent image and run both CLIs in it
+        run: |
+          docker build -t quietus-agent:ci -f Dockerfile.agent .
+          docker run --rm quietus-agent:ci sh -c 'claude --version && codex --version'
+      - name: One test against the real Docker API
+        run: |
+          set -o pipefail
+          docker pull -q busybox:1.36
+          DOCKER_HOST=unix:///var/run/docker.sock pnpm exec tsx --test --test-reporter=spec test/docker-level-real.test.ts | tee docker-level.txt
+          grep -q 'docker-level container id: ' docker-level.txt  # its own line: a skipped suite also reports "skipped 0"
+      - run: docker save quietus:ci | zstd -q -o quietus-ci.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: quietus-ci.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  live:
+    # Docker-backed checks through the HTTP API on the runner's own daemon (no model, no cost). They share one lock per
+    # host, so they are dealt out over runners instead of run side by side.
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright-core install --with-deps chromium
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - run: zstd -dc quietus-ci.tar.zst | docker load
+      - name: Live checks, part ${{ matrix.part }} of 0 to 5
+        env:
+          QT_IMAGE: quietus:ci
+          QT_SKIP_BUILD: "1"
+          PART: ${{ matrix.part }}
+        run: |
+          mapfile -t names < <(printf '%s\n' scripts/live/check-*.sh | awk -v p="$PART" 'NR % 6 == p' | xargs -n1 basename -s .sh)
+          bash scripts/live/run-all.sh "${names[@]}"
+
+  # The one name the branch rule requires, so jobs can be added or renamed without touching the rule.
+  ci-ok:
+    if: always()
+    needs: [verify, browser, secrets, image, live]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

@@ -1,0 +1,28 @@
+# Live-check fixture for check-restore.sh (R05): a Postgres with no password (trust, reachable only on its own network).
+# Every container, network and volume carries quietus-test=1 so cleanup can find it.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    stop_grace_period: 5s
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    labels:
+      quietus-test: "1"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

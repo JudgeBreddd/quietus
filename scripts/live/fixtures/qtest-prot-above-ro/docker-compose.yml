@@ -1,0 +1,12 @@
+# C05 round 3 live fixture (P2-1 c): the same parent of qtest-prot's outside data as qtest-prot-above, read-only.
+# Must come up while qtest-prot is protected, with a work-log note naming it.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - @QT_RUN_DIR@:/disk:ro
+    labels:
+      quietus-test: "1"

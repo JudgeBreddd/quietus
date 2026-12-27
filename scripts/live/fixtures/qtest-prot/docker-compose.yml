@@ -1,0 +1,15 @@
+# Live-check fixture for C02 (check-protected.sh): one long-running busybox the guard must keep untouched.
+# network_mode none: no Docker network at all (the host's default address pool is nearly used up).
+# ./data is its data folder: qtest-prot-thief binds it (refused), qtest-prot-parent binds the stacks root (allowed).
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - ./data:/data
+      # C05 round 2: data outside the stacks root that the test Quietus cannot see (like a RAID share).
+      - @QT_RUN_DIR@/prot-ext:/ext
+    labels:
+      quietus-test: "1"

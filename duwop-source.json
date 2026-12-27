@@ -1,0 +1,58 @@
+{
+  "registry": "@duwop",
+  "source": "https://github.com/JudgeBreddd/DUWOP",
+  "commit": "9b136ea6ac4aee90a53eaabafad10f775b0be2da",
+  "note": "Files installed from the DUWOP registry, unchanged. test/duwop-pins.test.ts fails if one is edited: change it in DUWOP and reinstall, or re-pin here and say why.",
+  "files": [
+    {
+      "item": "@duwop/button",
+      "target": "src/client/components/ui/button.tsx",
+      "sha256": "0d2651bb5e2b34c124606541bea03028818d6af365f75a8ef15c75629cc8b4db"
+    },
+    {
+      "item": "@duwop/badge",
+      "target": "src/client/components/ui/badge.tsx",
+      "sha256": "438d6a735b48db94ec081cf4dd0879f7de59823fad5529fd4b59a2fc8de10b2a"
+    },
+    {
+      "item": "@duwop/card",
+      "target": "src/client/components/ui/card.tsx",
+      "sha256": "8b8f57b4b78193b9483e3a052d7253563bbedbb48dabed6ad930ab1451a4cbb3"
+    },
+    {
+      "item": "@duwop/dialog",
+      "target": "src/client/components/ui/dialog.tsx",
+      "sha256": "59a0b2370cced9036c0902a81c9f10d9949f30977fdc6de47f5f62402723925b"
+    },
+    {
+      "item": "@duwop/tooltip",
+      "target": "src/client/components/ui/tooltip.tsx",
+      "sha256": "148a49f38381d6ff9d844478d950e5fb68f37a27aa7e9c2606d5077b4b3e959e"
+    },
+    {
+      "item": "@duwop/switch",
+      "target": "src/client/components/ui/switch.tsx",
+      "sha256": "f1e91a30f88ab2f5ff5ca5ff1127a893cc8ec3b35e4c6d758dddda915f1cc430"
+    },
+    {
+      "item": "@duwop/input",
+      "target": "src/client/components/ui/input.tsx",
+      "sha256": "65848da76834211a6c0c24c226b9444421f42e8c96c8cada642137ebcdbc16c9"
+    },
+    {
+      "item": "@duwop/textarea",
+      "target": "src/client/components/ui/textarea.tsx",
+      "sha256": "fa0ce5e86f2d8315e120edcddf036f9c7d1c764fb3252576e42450786932c662"
+    },
+    {
+      "item": "@duwop/theme-sisyphus",
+      "target": "src/client/themes/sisyphus.css",
+      "sha256": "e075c8dafe7d60a5c5b84a727eee53596a302737d880dbb33c32f03e440bc260"
+    },
+    {
+      "item": "@duwop/theme-sisyphus",
+      "target": "src/client/themes/solid-glass.css",
+      "sha256": "d06f5dfef3739164eefedda34088c375e15e8cacdfb35fa859d2e693f6b543a6"
+    }
+  ]
+}

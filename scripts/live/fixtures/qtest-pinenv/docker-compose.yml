@@ -1,0 +1,19 @@
+# Live-check fixture for check-digest-pin.sh: the tag comes from .env (APP_TAG=stable, which the check writes), so a
+# pin is written there as stable@sha256:... and Compose must still bring it up.
+services:
+  app:
+    image: @QT_REGISTRY@/qtest-pin:${APP_TAG}
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD-SHELL", "! busybox | head -1 | grep -q 'v1[.]35'"]
+      interval: 2s
+      timeout: 2s
+      retries: 1
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

@@ -1,0 +1,11 @@
+# C05 round 6 live fixture: a plain start, binding only a folder of its own. Comes Up; the check counts the helper runs.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - ./data:/data
+    labels:
+      quietus-test: "1"

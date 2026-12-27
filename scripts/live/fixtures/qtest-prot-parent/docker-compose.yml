@@ -1,0 +1,12 @@
+# C02 round 3 / C05 round 5 P1-1 live fixture: binds the stacks root WRITABLE (a parent of the protected qtest-prot,
+# like a manager stack's own stacks mount). Refused while it is untagged; comes Up once it is tagged protected itself.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - ..:/stacks
+    labels:
+      quietus-test: "1"

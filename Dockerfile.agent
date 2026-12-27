@@ -1,0 +1,18 @@
+FROM node:22-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl jq git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pre-install headless coding agent CLIs (users supply their own API keys or OAuth mounts)
+# Pinned: a newer CLI can change a flag Quietus passes. Raise a version here, in a pull request, so CI builds it first.
+RUN npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+
+# Non-root agent user (UID 1000 matches standard Linux host user for OAuth bind-mounts)
+RUN userdel -r node 2>/dev/null || true \
+    && useradd -m -u 1000 -s /bin/bash agent \
+    && mkdir -p /home/agent/.claude /home/agent/.codex /home/agent/.gemini /work \
+    && chown -R agent:agent /home/agent /work
+
+USER agent
+WORKDIR /work

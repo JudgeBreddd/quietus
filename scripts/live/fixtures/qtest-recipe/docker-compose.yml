@@ -1,0 +1,37 @@
+# Live-check fixture for recipe replay on a rehearsal copy (check-rehearse-recipe.sh; qt_start fills in @QT_REGISTRY@):
+# nginx serving a bind dir, and a busybox app on a named volume (no database in it) that reads the same dir read-only. With rehearsalCopyMaxMb 0 both
+# become overlays in the copy, so the recipe's file edit lands in an overlay's upper dir and live is never written.
+# Every container, network and volume carries quietus-test=1 so cleanup can find it.
+services:
+  web:
+    image: @QT_REGISTRY@/nginx:alpine
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 $$(cat /run/nginx.pid)"]
+      interval: 2s
+      timeout: 2s
+      retries: 3
+    labels:
+      quietus-test: "1"
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+
+  app:
+    image: @QT_REGISTRY@/busybox:1.36
+    command: ["sh", "-c", "[ -f /data/seed ] || echo seeded > /data/seed; exec sleep 86400"]
+    stop_grace_period: 1s
+    labels:
+      quietus-test: "1"
+    volumes:
+      - appdata:/data
+      - ./site:/site:ro
+
+volumes:
+  appdata:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

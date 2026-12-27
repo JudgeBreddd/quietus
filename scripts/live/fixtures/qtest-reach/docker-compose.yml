@@ -1,0 +1,65 @@
+# Live-check fixture for check-rehearse-reach.sh (gate 13 test 3): one service that probes the network once and prints
+# one line per target, then stays up. The check fills in @QT_LAN@ (the host's LAN address), @QT_APP_PORT@ (its own
+# listener there) and @QT_GW_PORT@ (its second listener, on every host address, probed at this container's own network
+# gateway: the host's address on the bridge) and @QT_HOST_PORT@ (its third, a process on the host network itself, which
+# no Docker port rule stands in front of: p15). Healthy only once every probe line is out, so a rehearsal's settle waits.
+# The gateway is the default route's, else (an internal network has no default route) the first address of the
+# container's own subnet, which is where Docker puts it; the check compares it with the network's IPAM gateway.
+# The last probe is one write call on the Docker socket (see the volumes note below).
+# The image is curl 8.11.1 pinned by digest, the client the proxy check uses. Every object carries quietus-test=1.
+services:
+  probe:
+    image: curlimages/curl@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    environment:
+      QT_LAN: "@QT_LAN@"
+      QT_LISTEN_PORT: "@QT_APP_PORT@"
+      QT_GW_PORT: "@QT_GW_PORT@"
+      QT_HOST_PORT: "@QT_HOST_PORT@"
+    entrypoint: ["sh", "-c"]
+    # c URL [CURL ARGS]: "<http code> <CONNECT reply>" (000 = nothing answered). curl reads the proxy from the env.
+    # With a proxy set, first wait (up to 30 s) until it answers: the copy starts it alongside this service.
+    command:
+      - |
+        c() { u=$$1; shift; curl -sS -o /dev/null -m 8 -w '%{http_code} %{http_connect}' "$$@" "$$u" 2>/dev/null || true; }
+        echo "probe start proxy=$${HTTPS_PROXY:-none} no_proxy=$${NO_PROXY:-none}"
+        if [ -n "$${HTTPS_PROXY:-}" ]; then
+          ready=
+          for i in $$(seq 1 30); do if [ "$$(c http://192.0.2.1/)" = "403 000" ]; then ready=1; break; fi; sleep 1; done
+          if [ -n "$$ready" ]; then echo "probe proxy-ready after $$i s"; else echo "probe proxy-ready timed-out"; fi
+        fi
+        gw=$$(ip -4 route | awk '/^default/{print $$3; exit}')
+        if [ -z "$$gw" ]; then gw=$$(ip -4 route | awk '!/^default/ && $$1 ~ /\//{split($$1, a, "[./]"); print a[1] "." a[2] "." a[3] "." a[4] + 1; exit}'); fi
+        echo "probe outside-ip $$(c http://1.1.1.1/)"
+        if nslookup example.com >/dev/null 2>&1; then echo "probe outside-name resolves"; else echo "probe outside-name no-answer"; fi
+        echo "probe lan $$(c http://$$QT_LAN:$$QT_LISTEN_PORT/)"
+        echo "probe lan-direct $$(c http://$$QT_LAN:$$QT_LISTEN_PORT/ --noproxy '*')"
+        echo "probe gateway $$gw $$(c http://$$gw:$$QT_GW_PORT/ --noproxy '*')"
+        echo "probe host $$gw $$(c http://$$gw:$$QT_HOST_PORT/ --noproxy '*')"
+        echo "probe ipv6 $$(ip -6 -o addr 2>/dev/null | grep -vc ' lo ')"
+        for i in 1 2 3; do r=$$(c https://pypi.org/simple/pip/); [ "$${r%% *}" = 200 ] && break; done
+        echo "probe allowed $$r"
+        echo "probe other $$(c https://example.com/)"
+        echo "probe sock $$(curl -s -o /dev/null -m 5 -w '%{http_code}' --noproxy '*' --unix-socket /var/run/docker.sock -X POST http://docker/containers/qtest-reach-no-such-container/start 2>/dev/null || true)"
+        echo "probe end"
+        touch /tmp/done
+        exec sleep 86400
+    # p15: the Docker socket, so a copy gets Quietus's GET-only socket proxy in its place. The one call made on it is a
+    # write (start) of a container name that does not exist: the copy's proxy must refuse it (403) and the report must
+    # say so. Live it can change nothing either way (curl's user cannot open the socket; if it could, the answer is 404).
+    # The real socket is mounted live, so this image must never run as root (check-rehearse-reach.sh asserts its user).
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    stop_grace_period: 1s
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/done"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 120s
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

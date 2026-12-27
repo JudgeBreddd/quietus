@@ -1,0 +1,12 @@
+# C05 round 4 live fixture: binds the folder above the run folder writable, two levels above the stacks root (the
+# nearest safe stand-in for a writable `/`). Must be refused while qtest-prot is protected.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - @QT_RUN_DIR@/..:/disk
+    labels:
+      quietus-test: "1"

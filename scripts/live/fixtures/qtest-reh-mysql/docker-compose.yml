@@ -1,0 +1,31 @@
+# Live-check fixture (qt_start fills in @QT_REGISTRY@): MySQL 8 with a random root password and a non-root app user,
+# so a rehearsal dumps and loads as that user. Every object carries quietus-test=1 so cleanup can find it.
+services:
+  db:
+    image: @QT_REGISTRY@/mysql:8
+    stop_grace_period: 5s
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_USER: qtapp
+      MYSQL_PASSWORD: qtest-reh-mysql-pass-9b1d
+      MYSQL_DATABASE: qtapp
+    healthcheck:
+      # The init server runs with networking off, so a TCP ping answers only once the real server is up.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    labels:
+      quietus-test: "1"
+    volumes:
+      - data:/var/lib/mysql
+
+volumes:
+  data:
+    labels:
+      quietus-test: "1"
+
+networks:
+  default:
+    labels:
+      quietus-test: "1"

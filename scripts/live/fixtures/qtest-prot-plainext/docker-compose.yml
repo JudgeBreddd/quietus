@@ -1,0 +1,12 @@
+# C05 round 5 P2-2 live fixture: a plain writable bind of a folder outside the test Quietus's mounts, unrelated to
+# qtest-prot. Comes Up after exactly one host helper container came and went.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - @QT_RUN_DIR@/plain-ext:/data
+    labels:
+      quietus-test: "1"

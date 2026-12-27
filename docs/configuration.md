@@ -1,0 +1,64 @@
+# Configuration
+
+Most settings are in the app. These are the ones that live in the container's environment.
+
+## Environment variables
+
+| Variable | Default | What it does |
+|---|---|---|
+| `QUIETUS_STACKS_DIR` | `/stacks` | Folder that holds your stacks. Must be the same path as on the host |
+| `QUIETUS_DATA_DIR` | `/data` | Quietus's own database |
+| `QUIETUS_BACKUPS_DIR` | `/backups` | Where backups go |
+| `QUIETUS_PORT` | `8088` | Port it listens on |
+| `QUIETUS_HOST` | `0.0.0.0` | Address it listens on |
+| `QUIETUS_PUBLIC_URL` | `http://127.0.0.1:<port>` | Address used for links in alerts |
+| `QUIETUS_DISCORD_WEBHOOK` | none | First value for the Discord alert address |
+| `QUIETUS_GENERIC_WEBHOOK` | none | First value for the JSON alert address |
+| `QUIETUS_TRUST_PROXY_HEADER` | none | Header that logs a user in (see below) |
+| `QUIETUS_TRUST_PROXY_HOPS` | none | How many proxies are in front of Quietus (see below) |
+| `QUIETUS_WUD_USERNAME`, `QUIETUS_WUD_PASSWORD` | none | Login for WUD's API, if it has one |
+| `QUIETUS_SELF_CONTAINER` | found by itself | Quietus's own container name |
+| `QUIETUS_SANDBOX_EGRESS_NETWORK` | found by itself | Network the agent's proxy may use |
+| `QUIETUS_SCHEDULERS` | `on` | `off` stops everything Quietus does by itself |
+| `TZ` | UTC | Time zone for update windows such as `window:02-05` |
+| `RESTIC_PASSWORD` or `RESTIC_PASSWORD_FILE` | none | Password for Restic backups |
+| `DOCKER_HOST` | the socket | Address of a Docker socket proxy |
+
+## Finding updates
+
+**Tags that move** (`latest`, `stable`, or a bare major such as `15`) are checked by Quietus every hour. Nothing else is needed.
+
+**Version tags** (`1.25.3`) need a watcher to spot the next version. Quietus works with What's Up Docker, DIUN, or anything that can send a JSON webhook. The watcher only detects; Quietus does the update.
+
+For **WUD**, Settings → Watcher shows a block to paste, already filled in with your address and secret. Quietus can also read WUD's API.
+
+Webhooks go to `/api/webhooks/watcher/<kind>`. Send the secret from Settings in the `X-Quietus-Secret` header or as `Authorization: Bearer <secret>`. The `?secret=` form in the URL is off by default, because URLs end up in access logs.
+
+## How image tags are written
+
+- **A new version** is written as a plain tag: `app:1.4`.
+- **A new image under the same moving tag** is pinned by digest: `app:latest@sha256:...`. That way what was tested is what runs. Quietus still follows the tag and pins the next image in its place.
+- If your compose file takes the tag from `.env`, the variable is changed there.
+- To freeze a service, use the `pinned` policy.
+
+## Behind a reverse proxy
+
+Set `QUIETUS_TRUST_PROXY_HOPS` to the number of proxies in front of Quietus: `1` for a single nginx, Caddy or Traefik. Without it, every visitor shares the proxy's address, and five failed logins by anyone lock everyone out for up to 15 minutes.
+
+Each proxy must append the client to `X-Forwarded-For`. Caddy and Traefik do. For nginx:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+If the proxy handles logins itself (Authelia, Tailscale), set `QUIETUS_TRUST_PROXY_HEADER` to the header that carries the user name, such as `Remote-User`.
+
+**Set either variable only when port 8088 can be reached through the proxy alone.** Otherwise anyone who can reach the port can write the header themselves and is logged in.
+
+## Socket proxy
+
+To avoid mounting the Docker socket, point `DOCKER_HOST` at a socket proxy, such as `tcp://socket-proxy:2375`. It needs `CONTAINERS`, `IMAGES`, `NETWORKS`, `VOLUMES`, `EXEC`, `INFO` and `POST`. With those allowed Quietus can still create any container, so this narrows the access but does not make it harmless.
+
+## Operator API
+
+Off by default. Turn it on and create keys on the Agents & API page; the endpoints are under `/api/v1`. Each key has one scope: `read`, `tags-and-tiers`, `lifecycle-ops` or `full-access`. Keys are stored hashed and can be revoked. A read key never sees secrets.

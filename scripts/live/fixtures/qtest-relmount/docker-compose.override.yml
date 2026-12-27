@@ -1,0 +1,8 @@
+# Only in the override file: Quietus must keep it (a run without the override would remove it as an orphan).
+services:
+  sidecar:
+    image: @QT_REGISTRY@/busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    labels:
+      quietus-test: "1"

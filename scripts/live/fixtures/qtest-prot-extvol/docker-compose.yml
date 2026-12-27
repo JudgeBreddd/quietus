@@ -1,0 +1,16 @@
+# C05 round 5 P2-1 live fixture: an external volume the check makes by hand (docker volume create -o type=none -o o=bind
+# -o device=<qtest-prot's outside data>). Judged as a writable bind of that folder: refused while qtest-prot is protected.
+services:
+  app:
+    image: busybox:1.36
+    command: ["sh", "-c", "exec sleep 86400"]
+    stop_grace_period: 1s
+    network_mode: none
+    volumes:
+      - books:/books
+    labels:
+      quietus-test: "1"
+volumes:
+  books:
+    external: true
+    name: qtest-c05-extvol
