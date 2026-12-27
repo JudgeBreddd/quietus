@@ -747,6 +747,31 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('the saved note with its Undo survives a newer refresh that overtakes the save\'s own', async () => {
+      const fresh = await startServer();
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        await page.goto(fresh.url);
+        await openStack(page, 'stack-32');
+        // every stack list answers late, so a second refresh can start while the save still waits for its own
+        await page.route('**/api/stacks', async (route) => {
+          await new Promise((done) => setTimeout(done, 600));
+          await route.continue();
+        });
+        const own = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().endsWith('/stack-32'));
+        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await own;
+        await page.waitForTimeout(200);
+        await page.evaluate(() => fetch('/api/stacks/stack-28', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tier: 'pinned' }), credentials: 'include' }));
+        await page.getByTestId('undo-apiTier').waitFor({ timeout: 5000 });
+        await page.waitForTimeout(1000);
+        assert.equal(await page.getByTestId('undo-apiTier').count(), 1, 'the note stays');
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
     it('Undo that raises the agent level asks first; Cancel keeps the lower level and the note', async () => {
       const fresh = await startServer();
       const { page, context } = await openPage(browser, fresh, w);
@@ -1444,7 +1469,7 @@ for (const w of SMALL_WIDTHS) {
         await page.goto(s.url);
         const nav = page.getByRole('navigation', { name: 'Main' });
         await nav.waitFor();
-        const names = w.width < 640 ? ['Overview', 'Stacks', 'Queue', 'Agents', 'Settings', 'Docs'] : ['Overview', 'Stacks', 'Queue & Work Log', 'Agents & API', 'Settings', 'Docs'];
+        const names = ['Overview', 'Stacks', 'Queue', 'Agents', 'Settings', 'Docs'];
         const tops = new Set<number>();
         for (const n of names) {
           const label = nav.getByText(n, { exact: true }).locator('visible=true');

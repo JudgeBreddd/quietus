@@ -92,10 +92,12 @@ export function App() {
 
   // A slower, older refresh must not overwrite a newer one (the undo of a tier change raced it).
   const refreshGen = useRef(0);
-  const refreshAll = useCallback(async () => {
+  const newestRefresh = useRef<Promise<void>>(Promise.resolve());
+  const loadAll = useCallback(async () => {
     const mine = ++refreshGen.current;
     const [ov, st, qu, se] = await Promise.all([api.overview(), api.stacks(), api.queue(), api.settings()]);
-    if (mine !== refreshGen.current) return;
+    // Overtaken: done only when the newer one is, or a save would go on with the old stacks still on screen.
+    if (mine !== refreshGen.current) return newestRefresh.current;
     setMetrics(ov.metrics);
     setUnassigned(ov.unassigned);
     setBackups(ov.backups);
@@ -105,6 +107,7 @@ export function App() {
     setSettings(se.settings);
     applyTheme(se.settings.theme);
   }, [applyTheme]);
+  const refreshAll = useCallback(() => (newestRefresh.current = loadAll()), [loadAll]);
 
   const loadFirst = useCallback(async () => {
     setLoad('loading');
@@ -285,7 +288,7 @@ export function App() {
       <ConfirmNameDialog />
       <ConfirmDialog />
       <div className="flex min-h-screen flex-col lg:flex-row">
-        {/* X06: below lg the sidebar is a top bar: logo and actions on one row, the nav under them (on a phone, a short name under each icon). */}
+        {/* X06: below lg the sidebar is a top bar: logo and actions on one row, the nav under them (short names; on a phone, under the icon). */}
         <aside className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-border bg-card/70 p-3 lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:items-stretch lg:overflow-y-auto lg:border-r lg:border-b-0 lg:p-4">
           <div className="contents lg:block">
             <div className="flex items-center gap-2.5 px-2 lg:pb-5">
@@ -311,8 +314,8 @@ export function App() {
                     }`}
                   >
                     <Icon className="h-4 w-4" />
-                    <span className="sm:hidden">{item.short ?? item.label}</span>
-                    <span className="max-sm:hidden">{item.label}</span>
+                    <span className="lg:hidden">{item.short ?? item.label}</span>
+                    <span className="max-lg:hidden">{item.label}</span>
                   </button>
                 );
               })}
