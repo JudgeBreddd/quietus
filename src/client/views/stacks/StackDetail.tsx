@@ -574,6 +574,11 @@ export function StackDetail(props: {
                         <div className="min-w-0">
                           <span className="font-medium">{c.name}</span>
                           <div className="break-all font-mono text-xs text-muted-foreground">Current: {c.image}</div>
+                          {c.database && (selected.tier === 'auto-all' || selected.tier === 'auto-minor') && (
+                            <div className="text-xs text-muted-foreground" data-testid="database-majors-note">
+                              database: majors need you
+                            </div>
+                          )}
                           {(() => {
                             const cs = fleetStats?.byContainer[c.name];
                             if (!cs) return null;
@@ -624,7 +629,8 @@ export function StackDetail(props: {
                                   : waitsForApproval(cp)
                                     ? 'Review and approve'
                                     : selected.tier === 'agent-only' ||
-                                      (cp.semverDiff === 'major' && selected.tier !== 'auto-all')
+                                      (cp.semverDiff === 'major' && selected.tier !== 'auto-all') ||
+                                      (cp.databaseHold === 'major' && selected.tier !== 'unassigned' && selected.tier !== 'pinned')
                                     ? 'Send to Agent'
                                     : 'Update Now'}
                               </Button>

@@ -2,7 +2,8 @@
 # Live check (T01): update, rollback and backup of a real compose stack, driven only through Quietus's HTTP API.
 # 1. The test Quietus discovers the fixture stack and starts it (lifecycle up).
 # 2. An update to busybox 1.37 (fails its healthcheck) must be rolled back: same project, back on 1.36.
-# 3. An update to busybox 1.35 must recreate the container in the same compose project on 1.35.
+# 3. An update to busybox 1.35 must recreate the container in the same compose project on 1.35. It is ready only after
+#    40 s, twice the grace: Docker still says "starting", so it is waited for, not rolled back (U06).
 # 4. A backup must produce an archive holding the marker file the service wrote.
 source "$(dirname "$0")/lib.sh"
 
@@ -26,7 +27,7 @@ id0=$(qt_container "$STACK" app)
 qt_wait_health "$id0" healthy
 qt_log "Quietus started fixture container $id0 ($(image_of "$id0"))"
 
-# A short grace so the failed update gives up in ~20 s instead of 120 s.
+# A grace shorter than the 40 s busybox 1.35 needs to start; Docker calls 1.37 unhealthy after its 60 s start period.
 qt_api PATCH "/stacks/$STACK" '{"startupGraceSec":20}'
 [ "$QT_STATUS" = 200 ] || qt_fail "PATCH stack returned HTTP $QT_STATUS"
 qt_api POST /stacks/sync
@@ -53,9 +54,12 @@ grep -q "image: $QT_REGISTRY/busybox:1.36" "$QT_RUN_DIR/stacks/$STACK/docker-com
 qt_log "rolled back: $id1 on busybox:1.36, healthy"
 
 # --- good update: same project, new image ---
+t0=$SECONDS
 qt_api POST "/stacks/$STACK/update" '{"serviceName":"app","newTag":"1.35","force":true}'; body=$QT_BODY
 qt_log "good update: HTTP $QT_STATUS $(jq -c '{ok,rolledBack,message}' <<<"$body")"
 [ "$QT_STATUS" = 200 ] && jq -e '.ok == true' <<<"$body" >/dev/null || qt_fail "update to 1.35 failed"
+[ $((SECONDS - t0)) -ge 40 ] || qt_fail "the update to 1.35 was called good after $((SECONDS - t0)) s, before it was ready"
+qt_log "waited $((SECONDS - t0)) s for a slow start with a grace of 20 s"
 id2=$(qt_container "$STACK" app)
 [ "$(wc -w <<<"$id2")" = 1 ] || qt_fail "expected one app container in project $STACK, found: $id2"
 [ "$(image_of "$id2")" = "$QT_REGISTRY/busybox:1.35" ] || qt_fail "after the update project $STACK runs $(image_of "$id2"), not busybox:1.35"

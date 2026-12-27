@@ -14,7 +14,7 @@ import { getStackStatus, issueContainers, suggestedTierId } from './stacks/share
 
 const INBOX_TIERS: UpdateTier[] = ['auto-all', 'auto-minor', 'agent-only', 'pinned'];
 const TIER_MEANING: Record<string, string> = {
-  'auto-all': 'installs every update on its own, major versions too.',
+  'auto-all': 'installs every update on its own, major versions too (except a database\'s).',
   'auto-minor': 'installs patch and minor updates with a backup; a major waits for an agent.',
   'agent-only': 'an agent handles every update, with release notes and a backup.',
   pinned: 'never updated; update alerts are ignored.',

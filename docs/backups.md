@@ -35,7 +35,8 @@ If Quietus itself is stopped mid-backup, it starts those containers again at its
 - A Postgres archive is read back in full through `pg_restore` in the database container.
 - An SQL dump is read to its closing line.
 - A volume archive is listed and counted.
-- Free space is checked before anything is stopped. The check counts this one backup only, not other updates running at the same time, and not a Restic repository on another disk.
+- An update waits while the backup disk has less than twice the size of the stack's last backup free (1 GB when there is none). Quietus tells you once and starts the update by itself when there is room.
+- Free space is checked again, against the measured folders, before anything is stopped. The check counts this one backup only, not other updates running at the same time, and not a Restic repository on another disk.
 
 "Verified" means read back in full. It does not mean the dump was loaded into a second database.
 

@@ -14,7 +14,7 @@ import { tmpDir } from './helpers/tmp.js';
 
 /**
  * R16: Docker health `starting` is "not yet": neither healthy nor unhealthy. The update waits for the stack's own grace
- * (no 120 s cap) before it calls the new version good or bad.
+ * (no 120 s cap) before it calls the new version good or bad. U06: past the grace it waits on while Docker says `starting`.
  */
 function healthRig(t: TestContext, health: (nowMs: number) => string) {
   const dir = tmpDir(t, 'q-r16-');
@@ -61,12 +61,31 @@ describe('R16: starting is "not yet"', () => {
     assert.equal(value, false);
   });
 
-  it('still starting when the grace ends: not healthy', async (t) => {
+  it('U06: still starting when the grace ends: it waits on for Docker, and healthy is a success', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    const { updater, stack } = healthRig(t, (now) => (now < 900_000 ? 'starting' : 'healthy'));
+    const { value, atSec } = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 180), 1800);
+    assert.equal(value, true);
+    assert.ok(atSec >= 900 && atSec < 930, `answered at ${atSec} s`);
+  });
+
+  it('U06: past the grace, unhealthy ends the wait at once', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    const { updater, stack } = healthRig(t, (now) => (now < 900_000 ? 'starting' : 'unhealthy'));
+    const { value, atSec } = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 180), 1800);
+    assert.equal(value, false);
+    assert.ok(atSec >= 900 && atSec < 930, `answered at ${atSec} s`);
+  });
+
+  it('U06: starting for ever is given up after 30 minutes; a recipe step keeps its own limit', async (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
     const { updater, stack } = healthRig(t, () => 'starting');
-    const { value, atSec } = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 300), 300);
-    assert.equal(value, false);
-    assert.ok(atSec >= 300, `gave up at ${atSec} s, before the grace ended`);
+    const long = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 180), 1800);
+    assert.equal(long.value, false);
+    assert.ok(long.atSec >= 1800, `gave up at ${long.atSec} s`);
+    const exact = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 60, 60), 1800);
+    assert.equal(exact.value, false);
+    assert.ok(exact.atSec - long.atSec < 70, `took ${exact.atSec - long.atSec} s`);
   });
 
   it('the monitor does not count a starting container as a failure', async (t) => {

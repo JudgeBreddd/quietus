@@ -18,7 +18,7 @@ export const COMMON_TAGS = ['blue-green', 'backup:auto', 'protected', 'shadow-dr
 
 export const TIER_FEEDBACK: Record<UpdateTier, string> = {
   unassigned: 'Moved to Unassigned: Quietus will watch health only and never touch this stack.',
-  'auto-all': 'Saved as auto-all: Quietus will automatically update any new version (patch, minor, or major).',
+  'auto-all': 'Saved as auto-all: Quietus will automatically update any new version (patch, minor, or major), except a new major version of a database.',
   'auto-minor': 'Saved as auto-minor: Quietus will auto-update patches/minors (with backup + rollback) and queue an agent for majors and for updates it cannot classify (floating tags, tags without a version).',
   'agent-only': 'Saved as agent-only: Every update will be handled by a sandboxed agent with release notes and backup.',
   pinned: 'Saved as pinned: Quietus will ignore update alerts for this stack.',
@@ -105,7 +105,7 @@ export async function confirmTier(stack: StackRecord, tier: UpdateTier): Promise
   return confirmAction({
     title: `Set tier to auto-all on ${stack.name}?`,
     description: `${stack.name} looks stateful (${hint.label}).`,
-    details: ['Major versions will install without asking.', 'Quietus takes a backup first, but a major upgrade of a database can change its data format.', hint.suggestedTier],
+    details: ['Major versions will install without asking.', 'Quietus takes a backup first, but a major upgrade can change the data format. A new major version of a database itself always waits for you.', hint.suggestedTier],
     confirmLabel: 'Set auto-all',
     tone: 'warn',
   });

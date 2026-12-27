@@ -110,6 +110,7 @@ export async function protectedRig(t: TestContext, dockerOverrides: Partial<Dock
     db,
     docker,
     worker,
+    updater,
     built,
     files,
     /** Docker calls since the last reset that are not reads. */

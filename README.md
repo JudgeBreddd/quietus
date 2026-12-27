@@ -75,14 +75,14 @@ new version found ──► policy for this stack? ──► wait, ask, or go
 | Policy | What happens when an update appears |
 |---|---|
 | `unassigned` | Nothing. You see it in the inbox |
-| `auto-all` | Every update is applied, **major versions of databases too** |
+| `auto-all` | Every update is applied, major versions too. Only a new major of a **database** waits for you |
 | `auto-minor` | Patch and minor updates are applied. A major one, or a new image of a tag like `latest`, goes to the agent queue |
 | `agent-only` | Every update goes to the agent queue |
 | `pinned` | Never updated |
 
 The **agent queue** is a list of jobs that need judgment. If you set up an agent, it takes them one at a time. If you don't, Quietus marks the job as needing you, sends the alert, and you press Update yourself when you're ready.
 
-**Don't put a database on `auto-all`.** A new Postgres major can't read the old one's files. Quietus would roll back, but you would have been offline for nothing.
+**A new major version of a database never installs by itself**, on any policy. A new Postgres major can't read the old one's files, so the update goes to the agent queue. A database on a tag like `latest` waits too, because nothing in that tag says how big the step is.
 
 Tags add to the policy. Set them on the stack's page:
 
@@ -118,7 +118,7 @@ Version 0.1.0, the first public release. It is new: start in watch-only mode, an
 
 **Known gaps:**
 
-- **"Healthy" is only as good as your health check.** For a container without one, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page.
+- **"Healthy" is only as good as your health check.** For a container without one, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page. An app that Docker still calls "starting" gets up to 30 minutes.
 - **The app is offline while its backup runs.** Seconds for a small app; as long as the copy takes for a large folder. A database saved by a dump stays up, and so does a stack that serves the host's DNS, such as Pi-hole.
 - **Protected data in system folders is not guarded.** A protected stack that keeps data under `/etc`, `/tmp` or `/run` (for example `/etc/pihole`) gets no protection for that folder.
 - **Changes made outside Quietus are not controlled by it.** Don't run Watchtower on the same stacks.

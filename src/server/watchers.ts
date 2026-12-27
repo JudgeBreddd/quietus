@@ -1,4 +1,5 @@
 import type { ContainerRecord, DetectedWatcher, PendingUpdate, StackRecord, UpdateSource, WatcherKind } from '../shared/types.js';
+import { databaseHold } from './database-guard.js';
 import { DEFAULT_FLOATING_TAGS, isFloatingTag } from './registry.js';
 
 export function detectInstalledWatchers(containers: ContainerRecord[]): DetectedWatcher[] {
@@ -174,8 +175,10 @@ export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEven
     case 'agent-only':
       return 'queue-agent';
     case 'auto-all':
-      return 'auto-update';
+      // U04: a database's new major never installs by itself, not even on auto-all.
+      return databaseHold(stack, ev) ? 'queue-agent' : 'auto-update';
     case 'auto-minor':
+      if (databaseHold(stack, ev)) return 'queue-agent';
       // R13: only a proven patch, minor step or rebuild runs by itself. A new image of a floating tag (C03) or any tag
       // pair without versions (`2024.1` -> `latest-ls123`) is unclassified: it may be a major release, so it goes to
       // the agent queue like one.

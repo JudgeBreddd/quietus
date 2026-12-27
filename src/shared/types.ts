@@ -94,6 +94,8 @@ export interface ContainerRecord {
   lastSeenAt: string;
   /** C03: set on the UI's stack list only: the image runs a floating tag, pinned by Quietus or not (registry.ts imageFloats). */
   floating?: boolean;
+  /** U04: set on the UI's stack list only: the container runs a database server (rehearsal/mounts.ts containerDbKind). */
+  database?: boolean;
 }
 
 export type BackupSchedule = 'off' | 'every-12h' | 'daily-03' | 'weekly-sun-03';
@@ -164,6 +166,11 @@ export interface PendingUpdate {
    * the button says Review and approve. Only the label; the click's 409 needsApproval is what decides.
    */
   recipeCosts?: boolean;
+  /**
+   * U04: set on read for the UI (never stored): the service is a database and this update is, or may be, a new major
+   * version of it, so no tier installs it on its own (database-guard.ts).
+   */
+  databaseHold?: 'major' | 'unproven';
 }
 
 export type RecipeWayOut = 'rehearse' | 'click' | 'delete';

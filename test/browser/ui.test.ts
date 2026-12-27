@@ -2803,6 +2803,30 @@ for (const w of WIDTHS) {
       assert.deepEqual(bad, []);
     });
 
+    it('U04: a database says its majors need the owner, and its pending major is sent to the agent, on auto-all too', async () => {
+      const fresh = await startServer();
+      const c = fresh.db.getStack('stack-19')?.containers[0];
+      assert.ok(c);
+      const pendingUpdate = { serviceName: c.serviceName, containerName: c.name, currentTag: c.currentTag, newTag: '99.0', semverDiff: 'major' as const, watcher: 'wud' as const, detectedAt: new Date().toISOString() };
+      fresh.db.updateStack('stack-19', { tier: 'auto-all', pendingUpdate });
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        await page.goto(fresh.url);
+        await openStack(page, 'stack-19');
+        const note = page.getByTestId('database-majors-note');
+        await note.waitFor();
+        await note.scrollIntoViewIfNeeded();
+        await shot(page, 'u04-database-major', w);
+        await page.getByRole('button', { name: 'Send to Agent' }).first().click();
+        await page.waitForFunction(() => document.body.innerText.includes('new major version'));
+        const jobs = fresh.db.listQueue().filter((q) => q.stackName === 'stack-19');
+        assert.deepEqual(jobs.map((q) => q.kind), ['manual-task']);
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
     it('p17 carry (a): a loose container on hold is counted as an issue, the same place its badge puts it', async () => {
       const fresh = await startServer();
       fresh.db.setStackHold('loose-1', { reason: 'restore failed', since: new Date().toISOString() });
