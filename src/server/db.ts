@@ -42,17 +42,17 @@ import type {
 import { BACKUP_POLICY_FIELDS, GUARDED_FIELDS, type GuardActor, invalidTags, isProtected, logRefusal, protectedChange, protectedJobReason } from './guard.js';
 
 import { DEFAULT_API_TIERS } from '../shared/api-tiers.js';
+import { ALERT_CHANNELS, configuredChannels } from '../shared/alert-channels.js';
 
 /** Settings whose value is, or may hold, a secret (a webhook URL carries its token; the status objects carry the URL's reply). An import preview never shows their values. */
-const SECRET_SETTINGS = new Set([
+const SECRET_SETTINGS = new Set<string>([
   'watcherWebhookSecret',
   'wudApiUrl',
   'resticRepo',
   'resticPasswordEnv',
-  'discordWebhookUrl',
-  'genericWebhookUrl',
-  'discordWebhookStatus',
-  'genericWebhookStatus',
+  ...ALERT_CHANNELS.flatMap((ch) => [ch.url, ch.status, ...(ch.token ? [ch.token] : [])]),
+  'heartbeatUrl',
+  'heartbeatStatus',
 ]);
 export { DEFAULT_API_TIERS };
 
@@ -152,6 +152,12 @@ export function defaultSettings(): QuietusSettings {
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
     discordWebhookUrl: process.env.QUIETUS_DISCORD_WEBHOOK || '',
     genericWebhookUrl: process.env.QUIETUS_GENERIC_WEBHOOK || '',
+    ntfyUrl: '',
+    ntfyToken: '',
+    gotifyUrl: '',
+    gotifyToken: '',
+    appriseUrl: '',
+    heartbeatUrl: '',
     trustProxyHeader: '',
     providerChain: DEFAULT_PROVIDER_CHAIN,
     apiTiers: DEFAULT_API_TIERS,
@@ -534,8 +540,10 @@ export class QuietusDB {
     const next: QuietusSettings = { ...prev, ...patch };
     // R26: a delivery status belongs to the URL it was measured on. A changed or removed URL starts with none, whatever
     // the patch carries (a full settings save sends the old status back).
-    if (prev.discordWebhookUrl.trim() !== next.discordWebhookUrl.trim()) next.discordWebhookStatus = null;
-    if (prev.genericWebhookUrl.trim() !== next.genericWebhookUrl.trim()) next.genericWebhookStatus = null;
+    for (const ch of ALERT_CHANNELS) {
+      if (prev[ch.url].trim() !== next[ch.url].trim() || (ch.token && prev[ch.token].trim() !== next[ch.token].trim())) next[ch.status] = null;
+    }
+    if (prev.heartbeatUrl.trim() !== next.heartbeatUrl.trim()) next.heartbeatStatus = null;
     // A rehearsal dir left behind may still hold a killed run's scratch: remembered so the boot sweep clears it.
     if (prev.rehearsalDir && prev.rehearsalDir !== next.rehearsalDir) this.setPreviousRehearsalDirs([...this.previousRehearsalDirs(), prev.rehearsalDir]);
     this.sqlite
@@ -1444,10 +1452,7 @@ export class QuietusDB {
       pendingUpdates: stacks.filter((s) => s.pendingUpdate !== null).length,
       // an enabled provider whose env var is set (api-key) or whose login path exists (oauth-mount)
       providerReady: settings.providerChain.some((p) => p.enabled && !!p.authPathOrEnv && (p.authMode === 'api-key' ? !!process.env[p.authPathOrEnv] : !loginFolderMissing(p))),
-      notifyFailing: [
-        ...(settings.discordWebhookUrl.trim() && settings.discordWebhookStatus?.ok === false ? ['Discord'] : []),
-        ...(settings.genericWebhookUrl.trim() && settings.genericWebhookStatus?.ok === false ? ['the generic webhook'] : []),
-      ],
+      notifyFailing: configuredChannels(settings).filter((ch) => settings[ch.status]?.ok === false).map((ch) => ch.said),
       backupTotalBytes: backups.reduce((acc, b) => acc + b.sizeBytes, 0),
       backupCount: backups.length,
       backupPileUp: [], // filled in by BackupManager.pileUp (it knows the Restic snapshot counts)

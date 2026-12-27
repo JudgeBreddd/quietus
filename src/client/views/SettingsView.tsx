@@ -9,6 +9,7 @@ import { Input, Switch, Textarea } from '@/components/inputs';
 import { confirmAction } from '@/lib/confirm';
 import { api } from '@/lib/api';
 import { SavedTick, useSaved } from '@/lib/saved';
+import { AlertSettings } from './AlertSettings';
 import { ImportConfig } from './ImportConfig';
 import { parseStopPatterns } from '@/lib/rehearsal';
 import { copyText, formatRelative } from '@/lib/utils';
@@ -28,11 +29,9 @@ export function SettingsView(props: {
 }) {
   const { settings } = props;
   const { save: onSave, state: saved } = useSaved(props.onSave, settings);
-  const [testing, setTesting] = useState<'discord' | 'generic' | null>(null);
   const [stopText, setStopText] = useState(() => (settings.ladderStopPatterns ?? []).join('\n'));
   const stopParsed = parseStopPatterns(stopText);
   const policy = settings.costlyRecipePolicy ?? 'wait';
-  const [testNote, setTestNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [detected, setDetected] = useState<DetectedWatcher[]>([]);
   const [wudSyncMsg, setWudSyncMsg] = useState<string | null>(null);
   const [apiKeys, setApiKeys] = useState<OperatorApiKeyRecord[]>([]);
@@ -65,25 +64,6 @@ export function SettingsView(props: {
   const [showRevoked, setShowRevoked] = useState(false);
   const revokedCount = apiKeys.filter((k) => k.revokedAt).length;
   const shown = (text: string) => (revealed || !secret ? text : text.replaceAll(secret, '••••••••'));
-
-  async function runTest(target: 'discord' | 'generic') {
-    setTesting(target);
-    setTestNote(null);
-    try {
-      const res = await api.testNotification(target);
-      const notSaved = await onSave(
-        target === 'discord' ? { discordWebhookStatus: res.status } : { genericWebhookStatus: res.status },
-      );
-      setTestNote({
-        ok: res.status.ok && !notSaved,
-        text: `${target} test: ${res.status.message}${notSaved ? ` The result could not be saved: ${notSaved}` : ''}`,
-      });
-    } catch (err) {
-      setTestNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setTesting(null);
-    }
-  }
 
   return (
     <div className="space-y-6">
@@ -485,81 +465,7 @@ export function SettingsView(props: {
         </CardContent>
       </Card>
 
-      {/* Escalation Notifications */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-1.5">
-            <CardTitle>Escalation Notifications</CardTitle>
-            <InfoTip text="Only fires when an agent cannot fix a broken container or hits its safety limit, never for routine healthy updates." />
-          </div>
-          <CardDescription>
-            {settings.discordWebhookUrl ? 'Discord webhook configured. Click Test Alert to verify delivery.' : 'Paste your Discord or generic webhook URL below.'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-2 rounded-md border border-border p-3">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium">Discord Webhook URL</label>
-                {settings.discordWebhookStatus ? (
-                  <Badge variant={settings.discordWebhookStatus.ok ? 'success' : 'destructive'}>
-                    {settings.discordWebhookStatus.ok
-                      ? `Connected · ${formatRelative(settings.discordWebhookStatus.at)}`
-                      : `Failed: ${settings.discordWebhookStatus.message}`}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline">Not tested yet</Badge>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  aria-label="Discord webhook URL"
-                  type="password"
-                  defaultValue={settings.discordWebhookUrl}
-                  placeholder="https://discord.com/api/webhooks/..."
-                  onBlur={(e) => void onSave({ discordWebhookUrl: e.target.value.trim() })}
-                />
-                <SavedTick state={saved} field="discordWebhookUrl" />
-                <Button size="sm" variant="secondary" disabled={testing === 'discord'} onClick={() => void runTest('discord')}>
-                  {testing === 'discord' ? 'Testing…' : 'Test Alert'}
-                </Button>
-              </div>
-            </div>
-
-            <div className="space-y-2 rounded-md border border-border p-3">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium">Generic / n8n Webhook URL</label>
-                {settings.genericWebhookStatus ? (
-                  <Badge variant={settings.genericWebhookStatus.ok ? 'success' : 'destructive'}>
-                    {settings.genericWebhookStatus.ok
-                      ? `Connected · ${formatRelative(settings.genericWebhookStatus.at)}`
-                      : `Failed: ${settings.genericWebhookStatus.message}`}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline">Not tested yet</Badge>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  aria-label="Generic webhook URL"
-                  defaultValue={settings.genericWebhookUrl}
-                  placeholder="https://n8n.example.com/webhook/quietus"
-                  onBlur={(e) => void onSave({ genericWebhookUrl: e.target.value.trim() })}
-                />
-                <SavedTick state={saved} field="genericWebhookUrl" />
-                <Button size="sm" variant="secondary" disabled={testing === 'generic'} onClick={() => void runTest('generic')}>
-                  {testing === 'generic' ? 'Testing…' : 'Test'}
-                </Button>
-              </div>
-            </div>
-          </div>
-          {testNote && (
-            <p role={testNote.ok ? 'status' : 'alert'} className={testNote.ok ? 'text-xs text-primary' : 'text-xs font-medium text-danger'}>
-              {testNote.text}
-            </p>
-          )}
-        </CardContent>
-      </Card>
+      <AlertSettings settings={settings} onSave={onSave} saved={saved} />
 
       {/* Real DUWOP Theme Picker */}
       <Card>

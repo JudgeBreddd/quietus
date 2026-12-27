@@ -28,6 +28,9 @@ import {
 import { ComposeNotStartedError, type ComposeTarget, ForeignVolumesRefusedError, RecipeUpRefusedError, StackBusyError, stackComposeTarget } from './compose-args.js';
 import type { RuntimeConfig } from './config.js';
 import { loginFolderMissing, pendingFor, QuietusDB } from './db.js';
+import { ALERT_CHANNELS } from '../shared/alert-channels.js';
+import { pingHeartbeat } from './monitor.js';
+import { sendTestAlert } from './notify.js';
 import { requestScope } from './request-scope.js';
 import type { DockerApi } from './docker.js';
 import { enforceGuard, fileGuardNote, type GuardAction, guardStack, isProtected, LIFECYCLE_ACTION, logRefusal, protectedJobReason, updateStackGuarded } from './guard.js';
@@ -2158,71 +2161,30 @@ export function createApp(deps: AppDeps) {
   });
 
   uiApi.post('/notifications/test', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { target?: 'discord' | 'generic' };
-    const target = body.target === 'generic' ? 'generic' : 'discord';
+    const body = (await c.req.json().catch(() => ({}))) as { target?: string };
+    const heartbeat = body.target === 'heartbeat';
+    const channel = ALERT_CHANNELS.find((ch) => ch.id === body.target) ?? ALERT_CHANNELS[0]!;
     const settings = db.getSettings();
-    const url = target === 'discord' ? settings.discordWebhookUrl.trim() : settings.genericWebhookUrl.trim();
-    const now = new Date().toISOString();
-
-    if (!url) {
-      const message = `Paste a ${target === 'discord' ? 'Discord' : 'generic'} webhook URL in the box above first, then press the test button.`;
+    const name = heartbeat ? 'heartbeat' : channel.id;
+    if (!(heartbeat ? settings.heartbeatUrl : settings[channel.url]).trim()) {
+      const what = heartbeat ? 'the heartbeat URL' : { discord: 'a Discord webhook URL', generic: 'a generic webhook URL', ntfy: 'your ntfy topic URL', gotify: "your Gotify server's URL", apprise: 'your Apprise API URL' }[channel.id];
+      const message = `Paste ${what} in the box above first, then press the test button.`;
       return c.json({ ok: false, message, error: message }, 400);
     }
-
-    try {
-      const payload =
-        target === 'discord'
-          ? {
-              embeds: [
-                {
-                  title: 'Quietus Test Alert',
-                  description: 'Your escalation webhook is connected and working. Silence is operational.',
-                  color: 0x34d399,
-                  footer: { text: 'Quietus | Test Notification' },
-                  timestamp: now,
-                },
-              ],
-            }
-          : {
-              event: 'quietus.test',
-              message: 'Quietus webhook test succeeded.',
-              timestamp: now,
-            };
-
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10_000),
-      });
-
-      const status = res.ok
-        ? { ok: true, at: now, message: `HTTP ${res.status} OK` }
-        : { ok: false, at: now, message: `HTTP ${res.status} ${res.statusText}` };
-
-      const updated = db.updateSettings(
-        target === 'discord' ? { discordWebhookStatus: status } : { genericWebhookStatus: status },
-      );
-      db.addWorkLog({
-        queueId: null,
-        stackName: 'system',
-        actor: 'quietus',
-        provider: null,
-        outcome: res.ok ? 'info' : 'error',
-        summary: `Tested ${target} webhook: ${status.message}`,
-        details: null,
-      });
-      events.broadcast('state', { at: Date.now() });
-      return c.json({ ok: res.ok, status, settings: updated });
-    } catch (err) {
-      // R26: the URL's path is a secret; an error that quotes it (one that does not parse) is stored and returned without it.
-      const msg = (err instanceof Error ? err.message : String(err)).replaceAll(url, 'the webhook URL');
-      const status = { ok: false, at: now, message: msg };
-      const updated = db.updateSettings(
-        target === 'discord' ? { discordWebhookStatus: status } : { genericWebhookStatus: status },
-      );
-      return c.json({ ok: false, status, settings: updated }, 502);
-    }
+    const { why, answered } = heartbeat ? await pingHeartbeat(settings.heartbeatUrl) : await sendTestAlert(channel, settings);
+    const status = { ok: why === null, at: new Date().toISOString(), message: why ?? 'Delivered' };
+    const updated = db.updateSettings({ [heartbeat ? 'heartbeatStatus' : channel.status]: status });
+    db.addWorkLog({
+      queueId: null,
+      stackName: 'system',
+      actor: 'quietus',
+      provider: null,
+      outcome: status.ok ? 'info' : 'error',
+      summary: `Tested ${name}: ${status.message}`,
+      details: why,
+    });
+    events.broadcast('state', { at: Date.now() });
+    return c.json({ ok: status.ok, status, settings: updated }, answered ? 200 : 502);
   });
 
   uiApi.get('/config/export', (c) => c.json(db.exportConfig()));

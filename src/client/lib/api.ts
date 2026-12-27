@@ -1,3 +1,4 @@
+import type { AlertChannelId } from '@shared/alert-channels';
 import type { ImportPreview, LoginResponse, MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '@shared/api';
 import type {
   BackupRecord,
@@ -174,7 +175,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  testNotification: (target: 'discord' | 'generic') =>
+  testNotification: (target: AlertChannelId | 'heartbeat') =>
     apiFetch<{ ok: boolean; status: { ok: boolean; at: string; message: string }; settings: QuietusSettings }>(
       '/api/notifications/test',
       { method: 'POST', body: JSON.stringify({ target }) },

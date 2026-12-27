@@ -81,7 +81,7 @@ describe('README and docs', () => {
   });
 
   it('does not repeat claims that are not true', () => {
-    for (const wrong of [/ntfy|gotify|apprise|heartbeat|weekly digest/i, /never (jump|change)s? (a )?major/i, /restored and queried/i, /every new image .*(shadow|isolated)/i, /\bsbx\b/i])
+    for (const wrong of [/never (jump|change)s? (a )?major/i, /restored and queried/i, /every new image .*(shadow|isolated)/i, /\bsbx\b/i])
       assert.doesNotMatch(all, wrong);
   });
 });

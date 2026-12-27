@@ -379,6 +379,20 @@ export interface QuietusSettings {
   genericWebhookUrl: string;
   discordWebhookStatus?: { ok: boolean; at: string; message: string } | null;
   genericWebhookStatus?: { ok: boolean; at: string; message: string } | null;
+  /** U08: the topic's full address (https://ntfy.sh/my-topic); the token only for a topic that needs one. */
+  ntfyUrl: string;
+  ntfyToken: string;
+  ntfyStatus?: { ok: boolean; at: string; message: string } | null;
+  /** U08: the Gotify server's address and an application token. */
+  gotifyUrl: string;
+  gotifyToken: string;
+  gotifyStatus?: { ok: boolean; at: string; message: string } | null;
+  /** U08: an Apprise API notify address (http://apprise:8000/notify/my-key). */
+  appriseUrl: string;
+  appriseStatus?: { ok: boolean; at: string; message: string } | null;
+  /** U01: gets a GET after every successful health check round (30 s); '' = off. */
+  heartbeatUrl: string;
+  heartbeatStatus?: { ok: boolean; at: string; message: string } | null;
   trustProxyHeader: string;
   providerChain: ProviderEntry[];
   apiTiers: ApiTierPolicy[];

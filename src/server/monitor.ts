@@ -16,6 +16,18 @@ function isStopSignal(signal: string | undefined): boolean {
   return ['15', '9', '2', '3', 'TERM', 'KILL', 'INT', 'QUIT'].includes(signal.toUpperCase().replace(/^SIG/, ''));
 }
 
+/** U01: one GET to the push address of an uptime monitor. Never throws; a failure is said without the address (its path is the secret). */
+export async function pingHeartbeat(address: string, send: typeof fetch = globalThis.fetch): Promise<{ why: string | null; answered: boolean }> {
+  const url = address.trim();
+  try {
+    const res = await send(url, { signal: AbortSignal.timeout(10_000) });
+    await res.body?.cancel();
+    return { why: res.ok ? null : `HTTP ${res.status}`, answered: true };
+  } catch (err) {
+    return { why: (err instanceof Error ? err.message : String(err)).replaceAll(url, 'the heartbeat URL'), answered: false };
+  }
+}
+
 export class HealthMonitor {
   private failureCounts = new Map<string, number>();
   /**
@@ -36,9 +48,9 @@ export class HealthMonitor {
   ) {}
 
   start(): void {
-    void this.syncAndCheck();
+    void this.tick();
     this.timer = setInterval(() => {
-      void this.syncAndCheck();
+      void this.tick();
     }, 30_000);
 
     this.unsubscribeEvents = this.docker.subscribeEvents((ev) => {
@@ -51,11 +63,31 @@ export class HealthMonitor {
     if (this.unsubscribeEvents) this.unsubscribeEvents();
   }
 
-  async syncAndCheck(): Promise<void> {
+  /**
+   * U01: one round of the timer. Only a round that reached the end pings: a dead Quietus, a Docker that hangs or a
+   * check that throws all stop the pings, and the uptime monitor at the other end says so.
+   */
+  async tick(send?: typeof fetch): Promise<void> {
+    try {
+      if (!(await this.syncAndCheck())) return;
+      const { heartbeatUrl, heartbeatStatus } = this.db.getSettings();
+      if (!heartbeatUrl.trim()) return;
+      const { why } = await pingHeartbeat(heartbeatUrl, send);
+      // Written only when it changes, not every 30 seconds; and only while the address is still the one that was pinged.
+      if (heartbeatStatus?.ok !== (why === null) && this.db.getSettings().heartbeatUrl === heartbeatUrl) {
+        this.db.updateSettings({ heartbeatStatus: { ok: why === null, at: new Date().toISOString(), message: why ?? 'Delivered' } });
+      }
+    } catch (err) {
+      console.warn(`[quietus] health check round failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** False when Docker could not be asked: nothing was checked. */
+  async syncAndCheck(): Promise<boolean> {
     try {
       await this.syncDiscovery();
     } catch {
-      return;
+      return false;
     }
 
     const stacks = this.db.listStacks();
@@ -131,6 +163,7 @@ export class HealthMonitor {
     }
 
     this.onChanged();
+    return true;
   }
 
   /** One discovery sync for every caller: without the on-disk list, the prune drops stacks that are not running yet. */
