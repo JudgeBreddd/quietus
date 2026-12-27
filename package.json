@@ -24,7 +24,7 @@
   },
   "quietus": {
     "coverageFloor": 74,
-    "testFloor": 2020,
+    "testFloor": 2039,
     "levelledTests": [
       "test/docker-level-real.test.ts",
       "test/browser/ui.test.ts"
@@ -51,6 +51,7 @@
     "react-dom": "^19.0.0",
     "recharts": "^2.15.1",
     "tailwind-merge": "^3.0.2",
+    "web-push": "^4.0.0",
     "yaml": "^2.7.0",
     "zod": "^4.6.7"
   },
@@ -60,6 +61,7 @@
     "@types/node": "^22.13.5",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^4.3.4",
     "axe-core": "^4.14.1",
     "playwright-core": "1.64.1",

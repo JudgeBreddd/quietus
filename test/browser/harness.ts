@@ -56,6 +56,8 @@ export interface Seeded {
   dir: string;
   /** Every request path the browser made to this server, in order (set by the harness's server wrapper). */
   requests: string[];
+  /** Where each phone alert was sent; the push company is a stand-in that takes them all. */
+  pushed: string[];
   /** A session cookie for the admin, so a test can start logged in. */
   sessionToken: string;
   close(): Promise<void>;
@@ -127,7 +129,9 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     },
     owner: 'browser-test',
   });
-  const app = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, clientDist: buildClient() });
+  const pushed: string[] = [];
+  const push = { fetch: async (url: string | URL | Request) => (pushed.push(String(url)), new Response(null, { status: 201 })), sleep: async () => undefined };
+  const app = createApp({ push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, clientDist: buildClient() });
 
   let sessionToken = '';
   if (!opts.firstRun) {
@@ -153,6 +157,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     docker,
     dir,
     requests,
+    pushed,
     sessionToken,
     close: async () => {
       if ('closeAllConnections' in server) server.closeAllConnections();

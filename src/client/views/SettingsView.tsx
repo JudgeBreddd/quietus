@@ -10,6 +10,7 @@ import { confirmAction } from '@/lib/confirm';
 import { api } from '@/lib/api';
 import { SavedTick, useSaved } from '@/lib/saved';
 import { AlertSettings } from './AlertSettings';
+import { PhoneAlerts } from './PhoneAlerts';
 import { ImportConfig } from './ImportConfig';
 import { parseStopPatterns } from '@/lib/rehearsal';
 import { copyText, formatRelative } from '@/lib/utils';
@@ -466,6 +467,7 @@ export function SettingsView(props: {
       </Card>
 
       <AlertSettings settings={settings} onSave={onSave} saved={saved} />
+      <PhoneAlerts />
 
       {/* Real DUWOP Theme Picker */}
       <Card>

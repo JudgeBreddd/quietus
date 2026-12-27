@@ -111,6 +111,11 @@ const TABLE: Record<string, Row> = {
   'POST /api/queue/:id/retry': { coveredBy: 'p17-queue-actions.test.ts: Retry on a stack that is now protected is refused and the old job stays escalated' },
   'PATCH /api/settings': { notAStackChange: 'global settings' },
   'POST /api/notifications/test': { notAStackChange: 'sends a test message' },
+  'POST /api/push/state': { notAStackChange: 'reads the alerts of this browser' },
+  'POST /api/push/save': { notAStackChange: 'signs this browser up for alerts, or changes which it gets' },
+  'POST /api/push/off': { notAStackChange: 'turns the alerts of this browser off' },
+  'POST /api/push/test': { notAStackChange: 'sends this browser a test alert' },
+  'POST /api/push/look': { notAStackChange: 'says which stack a person is looking at' },
   // c01: every rehearsal and recipe route (src/server/rehearsal/routes.ts REHEARSAL_ROUTE_ROWS), then real cases for
   // them. A rehearsal works on a copy and never touches the live stack, so the guard lets 'rehearse' through; saving or
   // deleting a recipe is a file-write: on a protected stack the admin types its name. The operator and agent APIs have

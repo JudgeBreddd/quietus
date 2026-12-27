@@ -3,6 +3,7 @@ import type { QueueItem, StackRecord, WorkLogEntry } from '../shared/types.js';
 import type { QuietusDB } from './db.js';
 import type { DockerApi } from './docker.js';
 import { sendEscalationNotification } from './notify.js';
+import type { PushAlerts } from './push.js';
 import { heldMessage } from '../shared/failed-update.js';
 import { instanceId, removeSandboxObjects, removeStaleRunFiles, runInEphemeralSandbox, sandboxDataDir, scrubText, type SandboxDeps } from './sandbox.js';
 import { isProtected, logRefusal, protectedJobReason } from './guard.js';
@@ -31,6 +32,8 @@ export class WorkQueueWorker {
   /** Jobs a restart interrupted: their rerun skips the circuit breaker once (the first run already counted). */
   private readonly resumedAfterRestart = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
+  /** Alerts to a phone or browser; createApp sets it. */
+  push: Pick<PushAlerts, 'raise'> | null = null;
 
   constructor(
     private readonly db: QuietusDB,
@@ -338,7 +341,9 @@ export class WorkQueueWorker {
       summary: mask(o.summary + notes),
       details: o.details ? mask(o.details) : null,
     });
+    if (o.outcome === 'updated' || o.outcome === 'fixed') void this.push?.raise(o.outcome, item.stackName);
     if (o.status === 'escalated') {
+      void this.push?.raise('gave-up', item.stackName, () => this.db.getQueueItem(item.id)?.status === 'escalated');
       const stack = this.db.getStack(item.stackName);
       await this.escalate(item, stack?.tier ?? 'standard', (o.lastError ?? o.summary) + notes, mask);
     }

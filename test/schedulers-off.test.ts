@@ -175,7 +175,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
     // per file: a new one fails here, so it is looked at before it is added to this list. Today's uses: the three
     // delayed first runs in background.ts; a kill timer (backups.ts, rehearsal/helper.ts, and docker.ts: R17's dump time limit); a socket timeout
     // (rehearsal/proxy.ts); waits inside one request or one job (registry, shadow, updater, rehearsal/runner, and
-    // notify's wait between the attempts of one alert, R26; auth's slow-down inside one failed login, R20 round 1).
+    // notify's wait between the attempts of one alert, R26; push's hold and retries for one alert, U08; auth's slow-down inside one failed login, R20 round 1).
     const oneShot = Object.fromEntries(
       files.map((f): [string, number] => [f, (read(f).match(/\bset(Timeout|Immediate)\(|node:timers/g) ?? []).length]).filter(([, n]) => n > 0),
     );
@@ -185,6 +185,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'backups.ts': 1,
       'docker.ts': 1,
       'notify.ts': 1,
+      'push.ts': 1,
       'registry.ts': 1,
       'rehearsal/helper.ts': 1,
       'rehearsal/proxy.ts': 1,

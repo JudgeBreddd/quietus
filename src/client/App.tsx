@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { TooltipProvider } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
 import { api, setSessionEndedHandler } from '@/lib/api';
+import { forgetPush, turnOff, usePush } from '@/lib/push';
 import { useRoute, type View } from '@/lib/route';
 import { AgentsView } from '@/views/AgentsView';
 import { DocsView } from '@/views/DocsView';
@@ -90,6 +91,8 @@ export function App() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(document.body).backgroundColor);
   }, []);
 
+  usePush(auth.authenticated, route, stacks, queue);
+
   // A slower, older refresh must not overwrite a newer one (the undo of a tier change raced it).
   const refreshGen = useRef(0);
   const newestRefresh = useRef<Promise<void>>(Promise.resolve());
@@ -121,6 +124,7 @@ export function App() {
 
   /** X04: signed out (a 401, or the logout button): nothing of the old session stays on screen, and the next sign-in loads afresh. */
   const clearSession = useCallback(() => {
+    forgetPush();
     setAuth({ loading: false, setupRequired: false, authenticated: false, username: null });
     setMetrics(null);
     setUnassigned([]);
@@ -353,6 +357,7 @@ export function App() {
                 aria-label="Sign out"
                 onClick={async () => {
                   try {
+                    await turnOff(); // while the session can still say so; it never throws
                     await api.logout();
                   } finally {
                     clearSession(); // signed out here even when the server could not be told

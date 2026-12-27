@@ -47,6 +47,7 @@ import { createRehearsalRoutes } from './rehearsal/routes.js';
 import { RehearsalRunner, checkRehearsalDir, defaultSelfImage } from './rehearsal/runner.js';
 import { RehearsalStore } from './rehearsal/store.js';
 import { instanceId, SANDBOX_API_ALIAS, sandboxDataDir } from './sandbox.js';
+import { PushAlerts, type PushOptions, type PushRefusal } from './push.js';
 import { setupChecks } from './setup-check.js';
 import { EventHub } from './sse.js';
 import { mountClient } from './static.js';
@@ -74,6 +75,8 @@ export interface AppDeps {
   rehearsalRunner?: RehearsalRunner;
   /** Tests inject the /proc/self/mountinfo the rehearsal dir check reads (a test sandbox's /tmp is its own overlay). */
   mountinfo?: string;
+  /** Tests inject a stand-in push company, and a wait that does not wait. */
+  push?: PushOptions;
   /** The built client folder; unset = dist/client under the working folder. The browser tests build into a temp folder. */
   clientDist?: string;
 }
@@ -93,6 +96,9 @@ export function createApp(deps: AppDeps) {
   });
   // C01-ui P2: every compose up of a stack (deploy, file save, bulk label recreate, operator API) runs under its lock.
   docker.setStackLocks(locks);
+  const push = new PushAlerts(db, deps.push);
+  updater.push = push;
+  worker.push = push;
 
   // Background 60s cache for container CPU / RAM / volume stats so UI loads stay instant
   let cachedStats: FleetStatsSnapshot = { updatedAt: new Date(0).toISOString(), byContainer: {}, byStack: {} };
@@ -2163,6 +2169,35 @@ export function createApp(deps: AppDeps) {
     });
     events.broadcast('state', { at: Date.now() });
     return c.json({ ok: status.ok, status, settings: updated }, answered ? 200 : 502);
+  });
+
+  // U08: alerts to this phone or browser. Its address is a secret, so every call is a POST with it in the body, never the URL.
+  const pushEndpoint = z.string().min(1).max(1024);
+  const pushRoute = <T>(name: string, shape: z.ZodType<T>, act: (user: string, body: T) => object | Promise<object>) =>
+    uiApi.post(`/push/${name}`, async (c: Context) => {
+      const body = shape.safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ error: `The request is not what /api/push/${name} takes. Nothing was changed.` }, 400);
+      const answer: object & { status?: PushRefusal['status'] } = await act(String(c.get('user')), body.data);
+      return c.json(answer, answer.status ?? 200);
+    });
+  pushRoute('state', z.strictObject({ endpoint: pushEndpoint.optional() }), (user, b) => push.state(user, b.endpoint));
+  pushRoute(
+    'save',
+    z.strictObject({
+      endpoint: pushEndpoint,
+      keys: z.strictObject({ p256dh: z.string().max(100), auth: z.string().max(100) }).optional(),
+      replaces: pushEndpoint.optional(),
+      problems: z.boolean().optional(),
+      approvals: z.boolean().optional(),
+      successes: z.boolean().optional(),
+    }),
+    (user, b) => push.save(user, b),
+  );
+  pushRoute('off', z.strictObject({ endpoint: pushEndpoint }), (user, b) => push.off(user, b.endpoint));
+  pushRoute('test', z.strictObject({ endpoint: pushEndpoint }), (user, b) => push.test(user, b.endpoint));
+  pushRoute('look', z.strictObject({ what: z.string().min(1).max(200) }), (_user, b) => {
+    push.look(b.what);
+    return { ok: true };
   });
 
   uiApi.get('/config/export', (c) => c.json(db.exportConfig()));

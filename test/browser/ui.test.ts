@@ -2732,6 +2732,109 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('U08: alerts on this device: turn on, switch, test, tap through to the stack, and signing out turns them off', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      const row = () => s.db.sqlite.prepare('SELECT username, problems, successes FROM push_subscriptions').all().map((r) => ({ ...r }));
+      try {
+        await context.grantPermissions(['notifications'], { origin: s.url });
+        // The browser's own sign-up needs its maker's servers; everything after it is real. Text, not a function: tsx
+        // wraps named functions in a helper the page does not have.
+        await context.addInitScript({
+          content: `
+            const KEY = 'test-push-sub';
+            const make = (key) => ({
+              endpoint: 'https://fcm.googleapis.com/fcm/send/browser-test',
+              options: { applicationServerKey: Uint8Array.from(atob(key), (c) => c.charCodeAt(0)).buffer },
+              toJSON: () => ({ keys: { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'A'.repeat(22) } }),
+              unsubscribe: async () => (localStorage.removeItem(KEY), true),
+            });
+            PushManager.prototype.getSubscription = async () => (localStorage.getItem(KEY) ? make(localStorage.getItem(KEY)) : null);
+            PushManager.prototype.subscribe = async (o) => {
+              localStorage.setItem(KEY, btoa(String.fromCharCode(...o.applicationServerKey)));
+              return make(localStorage.getItem(KEY));
+            };`,
+        });
+        await page.goto(s.url);
+        await goTo(page, 'Settings');
+        const card = page.getByTestId('phone-alerts');
+        assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0, 'no service worker until alerts are on');
+        await card.getByRole('button', { name: 'Turn on alerts' }).click();
+        await card.getByRole('button', { name: 'Turn off' }).waitFor({ timeout: 8000 });
+        assert.deepEqual(row(), [{ username: 'admin', problems: 1, successes: 0 }]);
+        await card.getByLabel('Updates and fixes that worked').click();
+        await card.locator('[role=switch][aria-label="Updates and fixes that worked"][aria-checked=true]').waitFor({ timeout: 4000 });
+        assert.deepEqual(row(), [{ username: 'admin', problems: 1, successes: 1 }]);
+        await card.getByRole('button', { name: 'Send a test alert' }).click();
+        await card.getByText('Sent. It should show in a few seconds.').waitFor({ timeout: 4000 });
+        assert.deepEqual(s.pushed, ['https://fcm.googleapis.com/fcm/send/browser-test']);
+        assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        assert.deepEqual(await seriousA11y(page), []);
+        await card.scrollIntoViewIfNeeded();
+        await shot(page, 'phone-alerts-on', w);
+
+        // still on after a reload, with the switch as it was left
+        await page.reload();
+        await goTo(page, 'Settings');
+        await card.locator('[role=switch][aria-label="Updates and fixes that worked"][aria-checked=true]').waitFor({ timeout: 4000 });
+
+        // the service worker shows an alert, and a tap on it opens the stack in the open page
+        const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', { timeout: 4000 }));
+        const shown = await worker.evaluate(async () => {
+          const reg: ServiceWorkerRegistration = Reflect.get(globalThis, 'registration');
+          const Push: new (type: string, init: { data: string }) => Event = Reflect.get(globalThis, 'PushEvent');
+          globalThis.dispatchEvent(new Push('push', { data: JSON.stringify({ title: 'stack-04', body: 'An agent job gave up. This stack needs you', stack: 'stack-04', badge: 1 }) }));
+          for (let i = 0; i < 40 && !(await reg.getNotifications()).length; i++) await new Promise((r) => setTimeout(r, 50));
+          const [n] = await reg.getNotifications();
+          const Tap: new (type: string, init: { notification: Notification }) => Event = Reflect.get(globalThis, 'NotificationEvent');
+          if (n) globalThis.dispatchEvent(new Tap('notificationclick', { notification: n }));
+          return n && { title: n.title, body: n.body, tag: n.tag };
+        });
+        assert.deepEqual(shown, { title: 'stack-04', body: 'An agent job gave up. This stack needs you', tag: 'stack-04' });
+        await page.getByRole('button', { name: 'Up / Recreate' }).waitFor({ timeout: 4000 });
+        assert.equal(new URL(page.url()).hash, '#/stacks/stack-04');
+
+        await page.goto(`${s.url}/#/settings`);
+        await page.reload();
+        await card.getByRole('button', { name: 'Turn off' }).waitFor({ timeout: 4000 });
+        await page.getByRole('button', { name: 'Sign out' }).click();
+        await page.getByLabel('Username').waitFor({ timeout: 4000 });
+        assert.deepEqual(row(), [], 'signed out: this browser gets no more alerts');
+        assert.deepEqual(errors, []);
+      } finally {
+        s.sessionToken = s.db.createSession('admin');
+        await context.close();
+      }
+    });
+
+    it('U08: where alerts cannot work, the card says what to do instead of offering a button', async () => {
+      for (const [label, script, says] of [
+        ['http', () => Object.defineProperty(window, 'isSecureContext', { value: false }), /need an https address/],
+        ['iphone', () => {
+          Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X)' });
+          Reflect.deleteProperty(window, 'PushManager');
+        }, /Add Quietus to your Home Screen first/],
+        ['blocked', () => Object.defineProperty(Notification, 'permission', { value: 'denied' }), /This browser blocks alerts/],
+      ] as const) {
+        const { page, context } = await openPage(browser, s, w);
+        try {
+          await context.addInitScript(script);
+          await page.goto(s.url);
+          await goTo(page, 'Settings');
+          const card = page.getByTestId('phone-alerts');
+          await card.getByText(says).waitFor({ timeout: 4000 });
+          assert.equal(await card.getByRole('button').count(), 0, label);
+          if (label === 'iphone') {
+            await card.scrollIntoViewIfNeeded();
+            await shot(page, 'phone-alerts-home-screen', w);
+          }
+        } finally {
+          await context.close();
+        }
+      }
+    });
+
     it('U07: a field a compose label sets says so and is off; a label mistake is shown; protected can still be switched', async () => {
       const fresh = await startServer();
       const labels = { 'quietus.tier': 'auto-minr', 'quietus.tags': 'media,window:02-05', 'quietus.backup': 'daily-03', 'quietus.probe': 'http://192.0.2.10:8080/health' };
