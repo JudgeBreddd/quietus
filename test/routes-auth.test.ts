@@ -36,6 +36,10 @@ function recorder<T extends object>(name: string, target: T, calls: string[]): T
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quietus-routes-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
+// A built client, so its two routes are registered whether or not this checkout has a dist/ folder.
+const clientDist = path.join(root, 'client');
+fs.mkdirSync(path.join(clientDist, 'assets'), { recursive: true });
+fs.writeFileSync(path.join(clientDist, 'index.html'), '<!doctype html><title>client</title>');
 
 async function setup() {
   const dir = fs.mkdtempSync(path.join(root, 'case-'));
@@ -70,7 +74,7 @@ async function setup() {
   const monitor = recorder('monitor', new HealthMonitor(db, docker, updater, () => undefined, cfg.stacksDir), calls);
   // The temp root counts as a host bind mount, as a real rehearsal dir is (the check itself: rehearsal-confinement.test.ts).
   const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /host ${root} rw - ext4 /dev/sda1 rw\n`;
-  const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, mountinfo });
+  const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, mountinfo, clientDist });
 
   const snapshot = (): string => {
     const ro = new DatabaseSync(cfg.dbPath, { readOnly: true });
@@ -95,11 +99,8 @@ const json = (method: string, body: unknown, headers: Record<string, string> = {
   body: JSON.stringify(body),
 });
 
-/**
- * Routes reachable with no session, each with the reason, and probes proving each one refuses or does nothing.
- * `optional` entries are registered only when a built client exists (dist/client).
- */
-const PUBLIC_ROUTES: Record<string, { reason: string; probes: Probe[]; optional?: true }> = {
+/** Routes reachable with no session, each with the reason, and probes proving each one refuses or does nothing. */
+const PUBLIC_ROUTES: Record<string, { reason: string; probes: Probe[] }> = {
   'GET /api/health': {
     reason: 'container HEALTHCHECK and uptime monitors; reads only (docker.ping)',
     probes: [{ path: '/api/health', status: 200 }],
@@ -132,8 +133,8 @@ const PUBLIC_ROUTES: Record<string, { reason: string; probes: Probe[]; optional?
       { path: '/api/webhooks/watcher/custom', init: json('POST', { name: 'app-web' }, { 'X-Quietus-Secret': 'right-secreT' }), status: 401 },
     ],
   },
-  'ALL /assets/*': { reason: 'built client JS/CSS (static files)', probes: [], optional: true },
-  'GET *': { reason: 'the client index.html for any other path (static file)', probes: [], optional: true },
+  'ALL /assets/*': { reason: 'built client JS/CSS (static files)', probes: [{ path: '/assets/missing.js', status: 404 }] },
+  'GET /*': { reason: 'the client index.html for any other path (static file)', probes: [{ path: '/stacks', status: 200 }] },
 };
 
 /** A concrete URL for a registered route pattern: params and wildcards become a harmless name. */
@@ -176,11 +177,11 @@ describe('Every route refuses a request with no session (T02)', () => {
     });
   }
 
-  it('every required public route is still registered (a stale allowlist fails)', async () => {
+  it('every public route is still registered (a stale allowlist fails)', async () => {
     const ctx = await setup();
     const keys = new Set(ctx.routes().map((r) => `${r.method} ${r.path}`));
-    for (const [key, entry] of Object.entries(PUBLIC_ROUTES)) {
-      if (!entry.optional) assert.ok(keys.has(key), `allowlisted ${key} is no longer registered`);
+    for (const key of Object.keys(PUBLIC_ROUTES)) {
+      assert.ok(keys.has(key), `allowlisted ${key} is no longer registered`);
     }
   });
 

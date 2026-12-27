@@ -41,6 +41,8 @@ class World extends DockerClient {
   ) {
     super('/nonexistent.sock', stacks, note ? { note } : {});
     this.setStackLocks(UNLOCKED_FOR_TESTS);
+    // The bind sources here are made up. As in a container, a missing one is not judged (R03b: redeploy-guard.test.ts).
+    Reflect.set(this, 'inContainer', true);
   }
   override async selfView(): Promise<Self> {
     return this.h.self ?? null;
