@@ -3,6 +3,7 @@ import type { QueueItem, StackRecord, TrustedWriter, WorkLogEntry } from '../sha
 import { ADMIN_STACK_FIELDS, invalidFieldRefusal, invalidStackField, refuseStackFields } from './body-schemas.js';
 import { isInsideDir, overrideInsideOwnFolder, resolveHostPath, type HostPath } from './compose-args.js';
 import type { QuietusDB } from './db.js';
+import { changesLabelledField } from './label-config.js';
 
 /** What a caller is about to do to a stack (C02). */
 export type GuardAction =
@@ -186,6 +187,11 @@ export function updateStackGuarded(
   // stack too (adding tags is not a guarded change, so nothing else stops it).
   if (Array.isArray(patch.tags) && conflictingTags(patch.tags) && !conflictingTags(before.tags)) {
     return { ok: false, status: 400, body: { ...invalidFieldRefusal('tags'), error: 'protected turns blue-green off; remove one of the two tags' } };
+  }
+  // U07: a field a compose label sets changes in the compose file only, or the next sync would put it back.
+  const labelled = changesLabelledField(before, patch);
+  if (labelled) {
+    return { ok: false, status: 409, body: { error: `${name}'s compose file sets this with the label ${labelled.label}. Change or remove the label there, then recreate the stack.`, code: 'set-by-label', field: labelled.field, label: labelled.label } };
   }
   const action = protectedChange(before, patch);
   const refused = action ? enforceGuard(db, before, action, actor, confirmName) : null;

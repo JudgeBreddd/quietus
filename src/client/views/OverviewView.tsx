@@ -101,6 +101,7 @@ export function OverviewView(props: {
     try {
       const done: string[] = [];
       for (const s of inboxStacks) {
+        if (s.labelFields?.tier) continue; // U07: its compose label decides
         await api.updateStack(s.name, { tier: suggestedTierId(s) });
         done.push(s.name);
       }

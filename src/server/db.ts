@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ImportPreview } from '../shared/api.js';
 import { type ImportDoc, invalidStackField, parseImportDoc } from './body-schemas.js';
+import { changesLabelledField, labelConfig } from './label-config.js';
 import { redactSecrets } from './redact.js';
 import { DEFAULT_LADDER_STOP_PATTERNS } from './apply.js';
 import { DEFAULT_FLOATING_TAGS, registryUpdateHeld } from './registry.js';
@@ -193,6 +194,17 @@ function readPending(p: PendingUpdate): PendingUpdate {
   const rest = { ...p };
   delete rest.heldReason;
   return p.watcher === 'registry' && !p.digest ? { ...rest, heldReason: registryUpdateHeld(p.newTag) } : rest;
+}
+
+/** U07: the stored label state as the record's optional fields (none when the stack has no quietus.* label). */
+function readLabelState(json: unknown): Pick<StackRecord, 'labelFields' | 'labelTags' | 'labelWarnings'> {
+  if (!json) return {};
+  const v = JSON.parse(String(json)) as { fields: NonNullable<StackRecord['labelFields']>; tags?: string[]; warnings: string[] };
+  return {
+    ...(Object.keys(v.fields).length ? { labelFields: v.fields } : {}),
+    ...(v.tags ? { labelTags: v.tags } : {}),
+    ...(v.warnings.length ? { labelWarnings: v.warnings } : {}),
+  };
 }
 
 /**
@@ -478,6 +490,12 @@ export class QuietusDB {
       // Column already exists
     }
     try {
+      // U07: which fields the stack's compose labels set, and what is wrong with them ({ fields, tags, warnings }).
+      this.sqlite.exec('ALTER TABLE stacks ADD COLUMN label_json TEXT');
+    } catch {
+      // Column already exists
+    }
+    try {
       this.sqlite.exec('ALTER TABLE backups ADD COLUMN target_json TEXT');
     } catch {
       // Column already exists
@@ -662,7 +680,8 @@ export class QuietusDB {
     diskStacks: Array<{ name: string; composeFile: string }> = [],
     /** When the listing was taken (round 5 P2-1): a record the updater wrote after it is never overwritten by it. */
     listedAt: string = new Date().toISOString(),
-  ): void {
+  ): string[] {
+    let newlyProtected: string[] = [];
     const now = new Date().toISOString();
     this.sqlite.exec('BEGIN');
     try {
@@ -741,6 +760,7 @@ export class QuietusDB {
       for (const ds of diskStacks) {
         upsertStack.run(ds.name, ds.composeFile, now);
       }
+      newlyProtected = this.applyLabels(containers);
 
       const existing = this.sqlite.prepare('SELECT id FROM containers').all() as Array<{ id: string }>;
       const del = this.sqlite.prepare('DELETE FROM containers WHERE id = ?');
@@ -771,6 +791,44 @@ export class QuietusDB {
       this.sqlite.exec('ROLLBACK');
       throw err;
     }
+    return newlyProtected;
+  }
+
+  /**
+   * U07: writes what the listed containers' quietus.* labels say into their stacks, so a lost database has it back at
+   * the first sync. A stack with no container listed (it is down) keeps what it had. Returns the stacks a label just
+   * made protected.
+   */
+  private applyLabels(containers: ContainerRecord[]): string[] {
+    const byStack = new Map<string, ContainerRecord[]>();
+    for (const c of containers) byStack.set(c.stackName, [...(byStack.get(c.stackName) ?? []), c]);
+    const stored = new Map((this.sqlite.prepare('SELECT name, label_json FROM stacks').all() as Array<{ name: string; label_json: string | null }>).map((r) => [r.name, r.label_json]));
+    const save = this.sqlite.prepare('UPDATE stacks SET label_json = ? WHERE name = ?');
+    const newlyProtected: string[] = [];
+    for (const [name, list] of byStack) {
+      const before = stored.get(name) ?? null;
+      const labelled = list.some((c) => c.imageLabels?.length || Object.keys(c.labels ?? {}).some((k) => k.startsWith('quietus.')));
+      if (!labelled && before === null) continue;
+      const cur = this.getStack(name);
+      if (!cur) continue;
+      const { patch, fields, tags, warnings } = labelConfig(list, cur.tags);
+      const json = Object.keys(fields).length || warnings.length ? JSON.stringify({ fields, tags, warnings }) : null;
+      if (json !== before) save.run(json, name);
+      const changed = Object.entries(patch).filter(([f, v]) => JSON.stringify(v) !== JSON.stringify(cur[f as keyof StackRecord]));
+      if (!changed.length) continue;
+      const next = this.updateStack(name, patch, { guardChecked: true });
+      if (next && isProtected(next) && !isProtected(cur)) newlyProtected.push(name);
+      this.addWorkLog({
+        queueId: null,
+        stackName: name,
+        actor: 'quietus',
+        provider: null,
+        outcome: 'info',
+        summary: `Compose labels changed ${name}: ${changed.map(([f, v]) => `${fields[f as keyof typeof fields]} = ${Array.isArray(v) ? v.join(', ') || 'none' : (v ?? 'none')}`).join('; ')}`,
+        details: warnings.join('\n') || null,
+      });
+    }
+    return newlyProtected;
   }
 
   /**
@@ -887,6 +945,7 @@ export class QuietusDB {
         confirmedForeignVolumes: r.confirmed_volumes_json ? (JSON.parse(String(r.confirmed_volumes_json)) as string[]) : [],
         hold: r.hold_json ? (JSON.parse(String(r.hold_json)) as StackHold) : null,
         ...readOperatorStopped(r, byStack.get(String(r.name)) ?? []),
+        ...readLabelState(r.label_json),
         containers: byStack.get(String(r.name)) ?? [],
         updatedAt: String(r.updated_at),
       };
@@ -1557,6 +1616,13 @@ export class QuietusDB {
   /** What an import really writes for one stack: a protected stack keeps `protected` and its guarded fields (`kept`). */
   private importPatch(cur: StackRecord | undefined, given: Partial<StackRecord>): { patch: Partial<StackRecord>; kept: boolean } {
     const patch: Partial<StackRecord> = { ...given };
+    // U07: a field a compose label sets is not imported (the next sync would undo it); `protected` still arrives.
+    for (let hit = cur && changesLabelledField(cur, patch); cur && hit; hit = changesLabelledField(cur, patch)) {
+      const protect = hit.field === 'tags' && patch.tags?.includes('protected') && !isProtected(cur);
+      delete patch[hit.field];
+      if (protect) patch.tags = [...cur.tags.filter((t) => t !== 'blue-green'), 'protected'];
+      if (protect) break;
+    }
     if (!cur || !protectedChange(cur, patch)) return { patch, kept: false };
     if (!Array.isArray(patch.tags) || !patch.tags.includes('protected')) patch.tags = [...(patch.tags ?? cur.tags).filter((t) => t !== 'protected'), 'protected'];
     // R07 round 3 P1-2: the backup:skip= tags stay as they are, like protected.

@@ -91,6 +91,8 @@ export interface ContainerRecord {
   mounts: Array<{ source: string; destination: string; type: string; name?: string; readOnly?: boolean }>;
   envHints: Record<string, string>;
   labels: Record<string, string>;
+  /** U07: quietus.* labels the image itself carries; Docker mixes them in, and only the compose file may set one. Not stored. */
+  imageLabels?: string[];
   lastSeenAt: string;
   /** C03: set on the UI's stack list only: the image runs a floating tag, pinned by Quietus or not (registry.ts imageFloats). */
   floating?: boolean;
@@ -136,6 +138,12 @@ export interface StackRecord {
    * marked container alone until it starts again, and nothing automatic updates the stack while any is marked.
    */
   operatorStopped?: Record<string, string>;
+  /** U07: the fields a compose label sets (field -> label), so they are read-only here; absent when none is. */
+  labelFields?: Partial<Record<'tier' | 'tags' | 'backupSchedule' | 'httpProbeUrl', string>>;
+  /** U07: the tags the quietus.tags label lists; `protected` can be on the stack without being in it. */
+  labelTags?: string[];
+  /** U07: what is wrong with the stack's quietus.* labels, in plain words. */
+  labelWarnings?: string[];
   containers: ContainerRecord[];
   updatedAt: string;
 }

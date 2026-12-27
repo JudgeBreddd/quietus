@@ -74,7 +74,6 @@ export function DocsView() {
           </CardHeader>
           <CardContent className="space-y-2 text-xs text-muted-foreground">
             <p><strong className="text-foreground">blue-green:</strong> For stateless web apps only (no backup: the container is replaced in place and health-checked; add shadow-dry-run to test the image first). Do not put on databases.</p>
-            <p><strong className="text-foreground">backup:auto:</strong> Always run a pre-update backup before touching this stack.</p>
             <p><strong className="text-foreground">protected:</strong> Marks a crown-jewel service (disables blue/green shortcut and forces backup-first). Another stack that would write to its data is refused, unless you list it in Settings under Trusted Writers.</p>
             <p><strong className="text-foreground">shadow-dry-run:</strong> Boots the new image in an isolated internal network (read-only bind mounts, no host ports) to verify startup/health before touching the live stack.</p>
             <p><strong className="text-foreground">window:HH-HH:</strong> Restricts auto-updates to a local machine time window (e.g. <code>window:02-05</code> for 02:00-05:00, or <code>window:22-04</code> overnight). Updates detected outside the window wait and run automatically when the window opens (set <code>TZ</code> in Quietus's compose file to match your timezone).</p>

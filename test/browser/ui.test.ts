@@ -2619,6 +2619,47 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('U07: a field a compose label sets says so and is off; a label mistake is shown; protected can still be switched', async () => {
+      const fresh = await startServer();
+      const labels = { 'quietus.tier': 'auto-minr', 'quietus.tags': 'media,window:02-05', 'quietus.backup': 'daily-03', 'quietus.probe': 'http://192.0.2.10:8080/health' };
+      const all = fresh.db.listStacks();
+      fresh.db.upsertDiscoveredContainers(all.flatMap((st) => st.containers.map((c) => (st.name === 'stack-16' ? { ...c, labels } : c))), all.map((st) => ({ name: st.name, composeFile: st.composeFile ?? 'compose.yaml' })));
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        await page.goto(fresh.url);
+        await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+        await page.getByPlaceholder('Filter stacks by name...').fill('stack-16');
+        await page.getByTitle('stack-16', { exact: true }).first().click();
+        const sheet = page.getByRole('dialog', { name: 'stack-16', exact: true });
+        await sheet.getByTestId('label-warnings').getByText(/"auto-minr" is not a tier, so the stack is unassigned/).waitFor({ timeout: 4000 });
+        await sheet.getByText('Set by label quietus.tier').waitFor();
+        await sheet.getByText('Set by label quietus.tags').waitFor();
+        assert.ok(await sheet.getByRole('button', { name: 'auto-all', exact: true }).isDisabled());
+        assert.ok(await sheet.getByRole('button', { name: '#media', exact: true }).isDisabled());
+        assert.equal(await sheet.getByRole('button', { name: 'Add Tag' }).count(), 0);
+        assert.equal(await sheet.getByText(/backup:auto/).count(), 0, 'the tag that did nothing is gone');
+        await sheet.getByTestId('label-warnings').scrollIntoViewIfNeeded();
+        await shot(page, 'labels-policy', w);
+
+        await sheet.getByRole('button', { name: '+ protected' }).click();
+        await sheet.getByRole('button', { name: '✓ protected' }).waitFor({ timeout: 4000 });
+        assert.deepEqual(fresh.db.getStack('stack-16')?.tags, ['media', 'window:02-05', 'protected']);
+
+        await sheet.getByTestId('advanced-settings').getByText(/^Advanced settings/).click();
+        assert.ok(await sheet.getByPlaceholder('http://192.168.x.x:8080/health').isDisabled());
+        assert.ok(await sheet.getByRole('button', { name: 'Auto-detect' }).isDisabled());
+        await sheet.getByText('Set by label quietus.backup').scrollIntoViewIfNeeded();
+        const test = await sheet.getByRole('button', { name: 'Test', exact: true }).boundingBox();
+        assert.ok(test && test.x + test.width <= w.width, `the probe row fits: ${JSON.stringify(test)}`);
+        assert.equal(await sidewaysOverflow(page), 0, 'no sideways scroll');
+        assert.deepEqual(await seriousA11y(page), []);
+        await shot(page, 'labels-advanced', w);
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
     it('X13: a wrong password says "Wrong username or password"', async () => {
       const { page, context } = await openPage(browser, s, w, true);
       try {

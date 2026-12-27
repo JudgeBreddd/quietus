@@ -28,6 +28,7 @@ import { type DeclaredStore, type ImageDigests, memoryDeclaredStore, protectedDe
 import type { OperationLockManager } from './locks.js';
 import { HELPER_OWNER_LABEL, helperOwnerLabel } from './sandbox.js';
 import { type GuardNote, isProtected, protectedComparePaths, protectedResourceRefusal } from './guard.js';
+import { isConfigLabel } from './label-config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -442,6 +443,16 @@ export class DockerClient {
     const raw = await this.request<RawListItem[]>('GET', '/containers/json?all=1');
     const results: ContainerRecord[] = [];
     const now = new Date().toISOString();
+    const seenImages = new Map<string, Promise<Record<string, string> | null>>();
+    const imageLabelsOf = (ref: string) => {
+      const known = seenImages.get(ref);
+      if (known) return known;
+      const asked = this.request<{ Config?: { Labels?: Record<string, string> | null } }>('GET', `/images/${encodeURIComponent(ref)}/json`)
+        .then((i) => i.Config?.Labels ?? {})
+        .catch(() => null);
+      seenImages.set(ref, asked);
+      return asked;
+    };
 
     for (const item of raw) {
       const name = (item.Names?.[0] ?? item.Id.slice(0, 12)).replace(/^\//, '');
@@ -522,8 +533,18 @@ export class DockerClient {
       const tagMatch = image.match(/:([^:@/]+)(?:@sha256:[a-f0-9]+)?$/);
       const currentTag = tagMatch?.[1] ?? 'latest';
 
+      // U07: Docker lists an image's own labels as the container's. A quietus.* one from there is no wish of the operator
+      // (any image could make itself auto-all), so it is dropped, as is one whose image cannot be read to tell.
+      const configLabels = Object.keys(labels).filter(isConfigLabel);
+      const fromImage = configLabels.length ? await imageLabelsOf(item.ImageID ?? item.Image) : {};
+      const imageLabels = configLabels.filter((k) => !fromImage || fromImage[k] === labels[k]);
+
       const safeLabels: Record<string, string> = {};
       for (const [k, v] of Object.entries(labels)) {
+        if (isConfigLabel(k)) {
+          if (!imageLabels.includes(k)) safeLabels[k] = v;
+          continue;
+        }
         if (k.startsWith('org.opencontainers.') && k !== 'org.opencontainers.image.source') continue;
         if (v.length <= 256) safeLabels[k] = v;
       }
@@ -554,6 +575,7 @@ export class DockerClient {
         })),
         envHints,
         labels: safeLabels,
+        ...(imageLabels.length ? { imageLabels } : {}),
         lastSeenAt: now,
       });
     }

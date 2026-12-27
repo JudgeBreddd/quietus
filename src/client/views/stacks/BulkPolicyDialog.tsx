@@ -46,7 +46,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
       <DialogContent
         className="max-w-2xl"
         title="Bulk Stack Policy"
-        description="Apply Update Tier, Agent Permission Level, Scheduled Backups, and Behavior Tags (e.g. backup:auto, window:02-05) across multiple stacks in one click."
+        description="Apply Update Tier, Agent Permission Level, Scheduled Backups, and Behavior Tags (e.g. no-auto-heal, window:02-05) across multiple stacks in one click."
       >
         <div className="space-y-4 text-xs">
           <div className="space-y-1.5">

@@ -97,7 +97,7 @@ Tags add to the policy. Set them on the stack's page:
 
 ![A stack's page: its containers, update policy, tags and the agent's permission level](docs/images/stack.png)
 
-**Also in the box:** start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; clean up unused images; scheduled backups; alerts through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
+**Also in the box:** start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; keep a stack's policy in its own compose file with [labels](docs/configuration.md#settings-in-your-compose-file); clean up unused images; scheduled backups; alerts through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
 
 ## Details
 
