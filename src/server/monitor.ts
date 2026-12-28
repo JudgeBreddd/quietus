@@ -110,13 +110,16 @@ export class HealthMonitor {
       const live = stack.containers.filter((c) => !marks[c.name] || cleared.includes(c.name));
       if (live.length === 0) continue;
 
+      // A half asleep group can restart over and over, so it is never past its startup time: counted here, before that.
+      const halfAsleep = live.some((c) => c.state === 'restarting') && this.updater.halfAsleep(live).length > 0;
+
       // Respect startup grace window
       const inGrace = live.some((c) => {
         if (!c.startedAt) return false;
         const ageSec = (now - Date.parse(c.startedAt)) / 1000;
         return Number.isFinite(ageSec) && ageSec >= 0 && ageSec < stack.startupGraceSec;
       });
-      if (inGrace) continue;
+      if (inGrace && !halfAsleep) continue;
 
       const check = await this.updater.checkStackHealth(stack);
       let failed = !check.healthy && !check.starting; // R16: still starting is "not yet", not a failure
@@ -149,6 +152,7 @@ export class HealthMonitor {
         this.failureCounts.set(stack.name, nextCount);
         if (nextCount >= stack.failureThreshold) {
           this.failureCounts.set(stack.name, 0);
+          if (await this.updater.wakeHalfAsleep(stack)) continue;
           this.db.enqueue({
             stackName: stack.name,
             containerName: live[0]?.name ?? null,
@@ -195,12 +199,16 @@ export class HealthMonitor {
       const byOperator = ev.action === 'stop' ? !this.updater.isStackBusy(ev.stackName) : killedAt !== undefined && Date.now() - killedAt < KILL_WINDOW_MS;
       this.killed.delete(ev.containerId);
       if (byOperator && !this.db.getStack(ev.stackName)?.operatorStopped?.[ev.containerName]) {
-        this.db.markOperatorStopped(ev.stackName, [ev.containerName]);
+        // 0.2.3: Sablier stops its containers the same way, and Docker does not say who asked: for those it is sleep.
+        // ponytail: a `docker stop` typed by hand on one reads as sleep too; Stop in Quietus marks it as the owner's.
+        if (ev.sablier) this.db.markAsleep(ev.stackName, [ev.containerName]);
+        else this.db.markOperatorStopped(ev.stackName, [ev.containerName]);
         this.failureCounts.delete(ev.stackName);
         this.onChanged();
       }
       return;
     }
+    if (ev.action === 'start' && ev.sablier) this.db.clearAsleep(ev.stackName, [ev.containerName]);
     if (ev.action === 'start' && this.db.getStack(ev.stackName)?.operatorStopped?.[ev.containerName]) this.db.clearOperatorStopped(ev.stackName, [ev.containerName]);
     if (ev.action === 'start' || ev.action === 'destroy') {
       try {
@@ -221,6 +229,7 @@ export class HealthMonitor {
       this.failureCounts.set(stack.name, nextCount);
       if (nextCount >= stack.failureThreshold) {
         this.failureCounts.set(stack.name, 0);
+        if (await this.updater.wakeHalfAsleep(stack)) return this.onChanged();
         this.db.enqueue({
           stackName: stack.name,
           containerName: ev.containerName,

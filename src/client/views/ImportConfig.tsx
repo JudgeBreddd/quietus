@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 
 /** The words Settings and Agents show beside each setting; a key this list does not know is shown as it is. */
 const LABELS: Record<string, string> = {
+  sablierUrl: 'Sablier address',
   rehearsalDir: 'Rehearsal folder',
   briefBigUpdates: 'Brief me before big updates',
   rehearsalMaxAgeH: 'Rehearsal counts for (hours)',
