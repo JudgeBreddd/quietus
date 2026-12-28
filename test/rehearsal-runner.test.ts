@@ -209,7 +209,7 @@ describe('runner', () => {
       locks: new OperationLockManager(), stacksDir: '/x', selfImage: async () => 'img', owner: 'me',
     });
     const rep = await runner.start({ stack: 's1', service: 'db' }).done;
-    assert.deepEqual(rep.reasons, ['not rehearsed: rehearsals are off: the rehearsal dir setting is empty']);
+    assert.deepEqual(rep.reasons, ['not rehearsed: rehearsals are off: no rehearsal folder is set (Settings, Rehearsed updates)']);
   });
 
   it("the row's old is the live service's digest at start (image id with no digest), even when the run is refused", async () => {

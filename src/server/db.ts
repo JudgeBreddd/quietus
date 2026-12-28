@@ -35,6 +35,8 @@ import type {
   QueueItemKind,
   QueueItemStatus,
   QuietusSettings,
+  Briefing,
+  SkippedUpdate,
   StackHold,
   StackRecord,
   UpdateTier,
@@ -149,6 +151,7 @@ export function defaultSettings(): QuietusSettings {
     agentMaxMinutes: 20,
     agentMaxAttempts: 3,
     agentOnFailedUpdate: false,
+    briefBigUpdates: false,
     watchOnly: false,
     sandboxDriver: 'sibling-container',
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -488,6 +491,16 @@ export class QuietusDB {
     try {
       // R11: the containers the operator stopped, { container name: ISO time } (UI, Operator API, docker stop/kill).
       this.sqlite.exec('ALTER TABLE stacks ADD COLUMN operator_stopped_json TEXT');
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.sqlite.exec('ALTER TABLE stacks ADD COLUMN briefings_json TEXT');
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.sqlite.exec('ALTER TABLE stacks ADD COLUMN skipped_updates_json TEXT');
     } catch {
       // Column already exists
     }
@@ -944,6 +957,8 @@ export class QuietusDB {
         pendingUpdate: pendingUpdates[0] ?? null,
         pendingUpdates,
         failedUpdates: r.failed_update_json ? ([] as FailedUpdate[]).concat(JSON.parse(String(r.failed_update_json)) as FailedUpdate | FailedUpdate[]) : [],
+        briefings: r.briefings_json ? (JSON.parse(String(r.briefings_json)) as Briefing[]) : [],
+        skippedUpdates: r.skipped_updates_json ? (JSON.parse(String(r.skipped_updates_json)) as SkippedUpdate[]) : [],
         confirmedForeignVolumes: r.confirmed_volumes_json ? (JSON.parse(String(r.confirmed_volumes_json)) as string[]) : [],
         hold: r.hold_json ? (JSON.parse(String(r.hold_json)) as StackHold) : null,
         ...readOperatorStopped(r, byStack.get(String(r.name)) ?? []),
@@ -1054,6 +1069,8 @@ export class QuietusDB {
         | 'pendingUpdate'
         | 'pendingUpdates'
         | 'failedUpdates'
+        | 'skippedUpdates'
+        | 'briefings'
       >
     >,
     opts: { guardChecked?: boolean } = {},
@@ -1090,7 +1107,7 @@ export class QuietusDB {
           custom_backup_cmd = ?, custom_restore_cmd = ?,
           retention_count = ?, http_probe_url = ?, log_regex = ?,
           startup_grace_sec = ?, failure_threshold = ?, runbook = ?,
-          pending_update_json = ?, failed_update_json = ?, updated_at = ?
+          pending_update_json = ?, failed_update_json = ?, skipped_updates_json = ?, briefings_json = ?, updated_at = ?
         WHERE name = ?
       `)
       .run(
@@ -1111,6 +1128,8 @@ export class QuietusDB {
         next.runbook,
         pending.length ? JSON.stringify(pending.map((p) => ({ ...p, heldReason: undefined }))) : null,
         next.failedUpdates?.length ? JSON.stringify(next.failedUpdates) : null,
+        next.skippedUpdates?.length ? JSON.stringify(next.skippedUpdates) : null,
+        next.briefings?.length ? JSON.stringify(next.briefings) : null,
         next.updatedAt,
         name,
       );
@@ -1394,6 +1413,17 @@ export class QuietusDB {
     return promoted;
   }
 
+  /** 0.2.2: the owner skipped this update: a job that waits to install it goes. */
+  cancelUpdateJobs(stackName: string, serviceName: string, newTag: string): void {
+    const rows = this.sqlite
+      .prepare(`SELECT * FROM work_queue WHERE stack_name = ? AND kind IN ('major-update', 'manual-task') AND status IN ('pending', 'deferred')`)
+      .all(stackName) as Array<Record<string, unknown>>;
+    for (const q of rows.map((r) => this.mapQueueRow(r))) {
+      if (q.payload.serviceName !== serviceName || q.payload.newTag !== newTag) continue;
+      this.updateQueueItem(q.id, { status: 'cancelled', finishedAt: new Date().toISOString(), payload: { ...q.payload, staleCancelled: true }, lastError: `You skipped the update of ${serviceName} to ${newTag}.` });
+    }
+  }
+
   /** Review r1: a major-update job for a (service, tag, digest) that is no longer that service's pending update. */
   private staleMajorUpdate(q: QueueItem): boolean {
     const { serviceName, newTag, digest } = q.payload;
@@ -1467,6 +1497,14 @@ export class QuietusDB {
     const since = quietHours === null ? '' : new Date(Date.now() - quietHours * 3600_000).toISOString();
     if (this.sqlite.prepare('SELECT 1 FROM work_logs WHERE stack_name = ? AND summary = ? AND created_at > ? LIMIT 1').get(stackName, summary, since)) return;
     this.addWorkLog({ queueId: null, stackName, actor: 'quietus', provider: null, outcome: 'info', summary, details });
+  }
+
+  /** 0.2.2: how the last update of each stack ended (updated, rolled back or the rollback failed). */
+  lastUpdates(): Map<string, Pick<WorkLogEntry, 'outcome' | 'summary' | 'createdAt'>> {
+    const rows = this.sqlite
+      .prepare("SELECT stack_name, outcome, summary, MAX(created_at) AS created_at FROM work_logs WHERE outcome IN ('updated', 'rolled-back', 'rollback-failed') GROUP BY stack_name")
+      .all() as Array<{ stack_name: string; outcome: WorkLogEntry['outcome']; summary: string; created_at: string }>;
+    return new Map(rows.map((r) => [r.stack_name, { outcome: r.outcome, summary: r.summary, createdAt: r.created_at }]));
   }
 
   listWorkLogs(limit = 100): WorkLogEntry[] {

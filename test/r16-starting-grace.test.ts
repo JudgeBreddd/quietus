@@ -5,6 +5,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { BackupManager } from '../src/server/backups.js';
 import { createStackOnDisk } from '../src/server/compose.js';
 import { QuietusDB } from '../src/server/db.js';
+import { parseListening } from '../src/server/docker.js';
 import { HealthMonitor } from '../src/server/monitor.js';
 import { StackUpdater } from '../src/server/updater.js';
 import type { ContainerRecord } from '../src/shared/types.js';
@@ -16,11 +17,11 @@ import { tmpDir } from './helpers/tmp.js';
  * R16: Docker health `starting` is "not yet": neither healthy nor unhealthy. The update waits for the stack's own grace
  * (no 120 s cap) before it calls the new version good or bad. U06: past the grace it waits on while Docker says `starting`.
  */
-function healthRig(t: TestContext, health: (nowMs: number) => string) {
+function healthRig(t: TestContext, health: (nowMs: number) => string, ports: (nowMs: number) => number[] = () => []) {
   const dir = tmpDir(t, 'q-r16-');
   const db = new QuietusDB(path.join(dir, 'q.db'));
   const app = (): ContainerRecord => makeContainer({ name: 'slow-app', stackName: 'slow', serviceName: 'app', state: 'running', health: health(Date.now()) });
-  const docker = new FakeDocker({ listContainers: async () => [app()] });
+  const docker = new FakeDocker({ listContainers: async () => [app()], listeningPorts: async () => ports(Date.now()) });
   const updater = new StackUpdater(db, docker, new BackupManager(db, docker, path.join(dir, 'backups')), path.join(dir, 'stacks'));
   return { updater, stack: makeStack({ name: 'slow' }) };
 }
@@ -86,6 +87,40 @@ describe('R16: starting is "not yet"', () => {
     const exact = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 60, 60), 1800);
     assert.equal(exact.value, false);
     assert.ok(exact.atSec - long.atSec < 70, `took ${exact.atSec - long.atSec} s`);
+  });
+
+  it('0.2.2: with no healthcheck, the update waits until a port of the old version is open again', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    // Nextcloud on 2026-12-28: running at once, its web port open 62 s later.
+    const { updater, stack } = healthRig(t, () => 'none', (now) => (now < 700_000 ? [9000] : [80]));
+    const { value, atSec } = await onFakeClock(t, updater.waitForHealthy(stack, 'app', 180, undefined, [80, 443]), 1800);
+    assert.equal(value, true);
+    assert.ok(atSec >= 700 && atSec < 730, `answered at ${atSec} s`);
+  });
+
+  it('0.2.2: a port that never opens fails the update; unreadable ports and a healthcheck that passes do not', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    const never = healthRig(t, () => 'none', () => []);
+    assert.match((await never.updater.checkStackHealth(never.stack, 'app', [80])).reason, /slow-app does not answer on port 80 yet/);
+    assert.equal((await onFakeClock(t, never.updater.waitForHealthy(never.stack, 'app', 180, undefined, [80]), 1800)).value, false);
+    const unreadable = healthRig(t, () => 'none', () => {
+      throw new Error('exec: "cat": executable file not found');
+    });
+    assert.equal((await unreadable.updater.checkStackHealth(unreadable.stack, 'app', [80])).healthy, true);
+    const checked = healthRig(t, () => 'healthy', () => []);
+    assert.equal((await checked.updater.checkStackHealth(checked.stack, 'app', [80])).healthy, true);
+  });
+
+  it('0.2.2: listening ports from /proc, without loopback and without open connections', () => {
+    const text = [
+      '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
+      '   0: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1',
+      '   1: 0B00007F:B3B9 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 2',
+      '   2: 040013AC:9748 020013AC:18EB 01 00000000:00000000 00:00000000 00000000    33        0 3 1',
+      '   0: 00000000000000000000000000000000:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:0 0 0 0 4',
+      '   1: 00000000000000000000000001000000:0CEA 00000000000000000000000000000000:0000 0A 00000000:00000000 00:0 0 0 0 5',
+    ].join('\n');
+    assert.deepEqual(parseListening(text), [80, 443]);
   });
 
   it('the monitor does not count a starting container as a failure', async (t) => {

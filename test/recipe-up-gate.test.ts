@@ -1153,14 +1153,23 @@ describe('C04 step 4: after a restore the data check must be equal to before the
   });
 
   it('review P2-2: a failure before the container was touched (a pull error) restores nothing and compares nothing', async (t) => {
-    const s = await backed(t, [5, 4], { pullFails: 'registry: connection reset' });
+    const s = await backed(t, [5, 4], { pullFails: 'manifest unknown' });
     await run(s);
     assert.deepEqual(s.restored, []);
     assert.ok(!s.notes().some((n) => /Data check after the restore/.test(n)), s.notes().join('\n---\n'));
     assert.equal(s.alerts.length, 1, s.alerts.join('\n'));
     assert.doesNotMatch(s.alerts[0]!, /not equal/);
     assert.ok(s.alerts[0]!.includes(GET_ME), s.alerts[0]);
-    assert.ok(s.notes().some((n) => /trying once more/.test(n)), 'a transient pull error gets its retry');
+    assert.ok(s.notes().some((n) => /trying once more/.test(n)), 'a pull error gets its retry');
+  });
+
+  it('0.2.2: a download that failed for a passing reason: no alert, no second try now, a time to try again', async (t) => {
+    const s = await backed(t, [5, 4], { pullFails: 'registry: connection reset' });
+    await run(s);
+    assert.deepEqual(s.restored, []);
+    assert.deepEqual(s.alerts, []);
+    assert.ok(!s.notes().some((n) => /trying once more/.test(n)), s.notes().join('\n---\n'));
+    assert.equal(s.notes().filter((n) => /Could not download .* tries again in about 1 hour/.test(n)).length, 1, s.notes().join('\n---\n'));
   });
 
   it('review P2-4: a try that throws (the backup of the retry) still ends in exactly one alert', async (t) => {
@@ -1289,9 +1298,9 @@ describe('C01-ui P2: every compose up of a stack runs under its stack lock', () 
       // Operator API: deploy, up, clean-orphans take it inside composeUp (busy: 409).
       'operator-api.ts': 3,
       // The update, its rollback ups: under scheduled-update / update / auto-update, held through restore and record.
-      // The fourth brings the DNS stack back up on the old image after a failed restore, under the same lock;
-      // the fifth (R12) recreates a service that could not start again after the backup's stop.
-      'updater.ts': 5,
+      // 0.2.2: the rollback and the DNS stack's way back after a failed restore share one (`upOld`), under the same lock;
+      // another (R12) recreates a service that could not start again after the backup's stop.
+      'updater.ts': 4,
     });
     const docker = code('docker.ts');
     for (const m of ['composeUp', 'composeCleanOrphans']) {

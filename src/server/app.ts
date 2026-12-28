@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '../shared/api.js';
-import type { ContainerRecord, FleetStatsSnapshot, ProviderEntry, HostImageInfo, HostImageStatus, OrphanVolumeInfo, StackImageInfo, StackRecord, WatcherKind } from '../shared/types.js';
+import type { ContainerRecord, FleetStatsSnapshot, ProviderEntry, HostImageInfo, HostImageStatus, OrphanVolumeInfo, PendingUpdate, StackImageInfo, StackRecord, WatcherKind } from '../shared/types.js';
 import { createAgentApiRouter } from './agent-api.js';
 import { createAgentRehearsalRouter } from './agent-rehearsal-api.js';
-import { AgentSessions } from './agent-session.js';
+import { AgentSessions, type SandboxRunner } from './agent-session.js';
 import { clearSessionCookie, hashPassword, loginClient, loginPace, LoginThrottle, requireAuth, resolveAuthenticatedUser, setSessionCookie, verifyPassword } from './auth.js';
 import { BackupManager, clearHold } from './backups.js';
+import { Briefings } from './briefing.js';
 import {
   createValidatedStack,
   ForeignVolumesError,
@@ -44,7 +45,7 @@ import { WorkQueueWorker } from './queue.js';
 import { dockerCli } from './rehearsal/helper.js';
 import { RecipeStore } from './rehearsal/recipe.js';
 import { createRehearsalRoutes } from './rehearsal/routes.js';
-import { RehearsalRunner, checkRehearsalDir, defaultSelfImage } from './rehearsal/runner.js';
+import { LOCK_KEY, RehearsalRunner, checkRehearsalDir, defaultSelfImage } from './rehearsal/runner.js';
 import { RehearsalStore } from './rehearsal/store.js';
 import { instanceId, SANDBOX_API_ALIAS, sandboxDataDir } from './sandbox.js';
 import { PushAlerts, type PushOptions, type PushRefusal } from './push.js';
@@ -54,7 +55,9 @@ import { mountClient } from './static.js';
 import { buildComposeFromPatterns, extractHousePatterns } from './templates.js';
 import { heldMessage, isFailedUpdate } from '../shared/failed-update.js';
 import { enqueueUpdateFix, StackUpdater } from './updater.js';
-import { checkContainerFloating, type FloatingCheck, imageFloats, type ImageRef, indexDigests, limitConcurrency, recordFloatingChecks, remoteDigest, type RemoteDigest } from './registry.js';
+import { versionTagFor } from './version-tag.js';
+import { activeSkip, fixBeforeMajor, readTag, type ReadTag, stillSkipped, tagMoves, withSkip, withSkipEnded } from './skips.js';
+import { checkContainerFloating, type FloatingCheck, imageFloats, type ImageRef, indexDigests, indexVersion, limitConcurrency, parseImageRef, recordFloatingChecks, remoteDigest, type RemoteDigest } from './registry.js';
 import { databaseHold } from './database-guard.js';
 import { containerDbKind } from './rehearsal/mounts.js';
 import { decideUpdateAction, detectInstalledWatchers, fetchReleaseNotesPreview, fetchWudUpdates, isWithinUpdateWindow, type NormalizedWatcherEvent, parseWatcherPayload } from './watchers.js';
@@ -65,6 +68,14 @@ import { whyOf } from './why.js';
 /** Characters of a command's output shown to the owner; the end is kept. */
 const EXEC_OUTPUT_MAX = 100_000;
 
+
+const skipBody = z.object({
+  serviceName: z.string().min(1).max(200),
+  newTag: z.string().min(1).max(200),
+  reason: z.string().trim().min(1).max(1000),
+  // Today counts, whatever the browser's time zone.
+  reviewOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => Date.parse(d) > Date.now() - 2 * 86_400_000),
+});
 
 export interface AppDeps {
   cfg: RuntimeConfig;
@@ -79,6 +90,8 @@ export interface AppDeps {
   monitor: HealthMonitor;
   /** Tests inject a runner with a fake docker. */
   rehearsalRunner?: RehearsalRunner;
+  /** Tests inject the sandbox an update briefing runs in. */
+  briefingSandbox?: SandboxRunner;
   /** Tests inject the /proc/self/mountinfo the rehearsal dir check reads (a test sandbox's /tmp is its own overlay). */
   mountinfo?: string;
   /** Tests inject a stand-in push company, and a wait that does not wait. */
@@ -269,16 +282,23 @@ export function createApp(deps: AppDeps) {
     }
 
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const ev = parseWatcherPayload(kind, body, db.getSettings().floatingTags);
-    if (!ev) return c.json({ error: 'unparseable-watcher-payload' }, 400);
+    const sent = parseWatcherPayload(kind, body, db.getSettings().floatingTags);
+    if (!sent) return c.json({ error: 'unparseable-watcher-payload' }, 400);
 
     const stack = db.listStacks().find(
-      (s) => s.name === ev.containerName || s.containers.some((ct) => ct.name === ev.containerName),
+      (s) => s.name === sent.containerName || s.containers.some((ct) => ct.name === sent.containerName),
     );
-    if (!stack) return c.json({ ok: true, action: 'ignored-unknown-container', container: ev.containerName });
+    if (!stack) return c.json({ ok: true, action: 'ignored-unknown-container', container: sent.containerName });
 
-    const ctn = stack.containers.find((ct) => ct.name === ev.containerName) ?? stack.containers[0];
+    const ctn = stack.containers.find((ct) => ct.name === sent.containerName) ?? stack.containers[0];
     const serviceName = ctn?.serviceName ?? stack.name;
+    const ev = await withRegistryDigest(sent, ctn?.image ?? sent.image, stack.name, serviceName);
+    if (await skippedByOwner(stack, serviceName, ctn?.image ?? ev.image, ev.newTag)) {
+      return c.json({ ok: true, stack: stack.name, decision: 'skipped-by-owner', tag: ev.newTag });
+    }
+    if (fixBeforeMajor(pendingFor(db.getStack(stack.name), serviceName), ev)) {
+      return c.json({ ok: true, stack: stack.name, decision: 'waits-for-smaller-update', tag: ev.newTag });
+    }
 
     db.updateStack(stack.name, {
       pendingUpdate: {
@@ -293,7 +313,7 @@ export function createApp(deps: AppDeps) {
       },
     });
 
-    if (isFailedUpdate(stack, { serviceName, tag: ev.newTag, digest: ev.digest })) {
+    if (isFailedUpdate(db.getStack(stack.name) ?? stack, { serviceName, tag: ev.newTag, digest: ev.digest })) {
       // R02: this tag already failed and rolled back; only a newer tag or a manual update tries again.
       return c.json({ ok: true, stack: stack.name, decision: 'ignored-failed-tag', tag: ev.newTag });
     }
@@ -407,10 +427,73 @@ export function createApp(deps: AppDeps) {
     return c.json(body);
   });
 
+  /**
+   * 0.2.2: one digest per image. For a new image under the same tag WUD names this machine's platform digest, and the
+   * registry check names the tag's (the index of all platforms): the same image looked like two updates, and one that was
+   * installed looked new. The registry's answer is used for both. When it gives none, the digest already known for this
+   * tag stands (the waiting update's, or a failed one's): the watcher's own would make the same image look new.
+   */
+  async function withRegistryDigest(ev: NormalizedWatcherEvent, image: string, stackName: string, serviceName: string): Promise<NormalizedWatcherEvent> {
+    if (!ev.digest || ev.currentTag !== ev.newTag || ev.watcher === 'custom') return ev;
+    const r = await remoteDigest({ ...parseImageRef(image), tag: ev.newTag }).catch((err: unknown): RemoteDigest => ({ error: String(err) }));
+    const stack = db.getStack(stackName);
+    const failed = stack?.failedUpdates?.filter((f) => f.serviceName === serviceName && f.tag === ev.newTag && f.digest) ?? [];
+    if (!('digest' in r)) {
+      const held = pendingFor(stack, serviceName);
+      const known = (held?.newTag === ev.newTag && held.containerName === ev.containerName ? held.digest : undefined) ?? failed.at(-1)?.digest;
+      return known ? { ...ev, digest: known } : ev;
+    }
+    // A failure recorded by the watcher's digest is the same image: it keeps blocking under the registry's.
+    if (r.digest !== ev.digest && failed.some((f) => f.digest === ev.digest)) {
+      db.updateStack(stackName, { failedUpdates: stack!.failedUpdates!.map((f) => (failed.includes(f) && f.digest === ev.digest ? { ...f, digest: r.digest } : f)) });
+    }
+    return { ...ev, digest: r.digest };
+  }
+
+  /**
+   * 0.2.2: whether the owner skipped this update. One that moved on (19.1 behind the tag of a skipped 19.0) ends its skip,
+   * so the update is offered again with the reason beside it. Every path that stores a watcher's update asks this first.
+   */
+  async function skippedByOwner(stack: StackRecord, serviceName: string, image: string, newTag: string, read: ReadTag = readTag): Promise<boolean> {
+    const skip = activeSkip(stack, serviceName, newTag);
+    if (!skip) return false;
+    if (await stillSkipped(skip, image, db.getSettings().floatingTags, read)) return true;
+    // Read again: the owner may have ended or renewed it during the lookup.
+    const now = db.getStack(stack.name);
+    if (activeSkip(now ?? stack, serviceName, newTag)?.skippedAt !== skip.skippedAt) return true;
+    db.updateStack(stack.name, { skippedUpdates: withSkipEnded(now?.skippedUpdates ?? [], serviceName, newTag, 'newer-version') });
+    return false;
+  }
+
   // C03: every container says whether it runs a floating tag (the row's note), by the registry check's own decision.
+  // 0.2.2: an open page follows an operation as it starts, moves on and ends. One that stopped containers for its backup
+  // looks at Docker again when it ends, so none is shown as crashed from a look taken while it was down.
+  locks.onChange = (_stack, { ended, stopped }) => {
+    events.broadcast('state', { at: Date.now() });
+    if (ended && stopped.length) void monitor.syncAndCheck().then(() => events.broadcast('state', { at: Date.now() }));
+  };
+
+  // 0.2.2: an agent reads up on an update for the owner. One at a time, and never beside another agent's run.
+  const briefings = new Briefings({
+    db,
+    docker,
+    stacksDir: cfg.stacksDir,
+    apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}`,
+    busy: () => {
+      if (db.listQueue(20).some((q) => q.status === 'running')) return 'An agent is working on an update. Try again when it has finished.';
+      return locks.isGlobalLocked(LOCK_KEY) ? 'A rehearsal is running. Try again when it has finished.' : null;
+    },
+    changed: () => events.broadcast('state', { at: Date.now() }),
+    ...(deps.briefingSandbox ? { runSandbox: deps.briefingSandbox } : {}),
+  });
+
   function stacksForUi(): StackRecord[] {
     const tags = db.getSettings().floatingTags;
+    const lastUpdates = db.lastUpdates();
     return db.listStacks().map((s) => {
+      const activity = locks.activity(s.name);
+      const lastUpdate = lastUpdates.get(s.name);
+      const briefingNow = briefings.now(s.name);
       // c04-ui round 2 P3: the button's label (Review and approve) reads this; the click's 409 decides.
       const pendingUpdates = (s.pendingUpdates ?? []).map((p) => {
         const held = databaseHold(s, p);
@@ -421,6 +504,9 @@ export function createApp(deps: AppDeps) {
         containers: s.containers.map((ctn) => ({ ...ctn, floating: imageFloats(ctn.image, tags), database: containerDbKind(ctn) !== null })),
         pendingUpdates,
         pendingUpdate: pendingUpdates[0] ?? s.pendingUpdate,
+        ...(activity ? { activity } : {}),
+        ...(lastUpdate ? { lastUpdate } : {}),
+        ...(briefingNow ? { briefingNow } : {}),
       };
     });
   }
@@ -565,6 +651,16 @@ export function createApp(deps: AppDeps) {
       targetCtn.labels?.['org.opencontainers.image.source'],
     );
     return c.json({ preview });
+  });
+
+  // 0.2.2: starts a briefing; the answer comes minutes later, as a state event. It reads only, so no typed name is asked.
+  uiApi.post('/stacks/:name/briefing', async (c) => {
+    const name = c.req.param('name');
+    if (!db.getStack(name)) return c.json({ error: 'stack-not-found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { serviceName?: unknown };
+    if (typeof body.serviceName !== 'string') return c.json({ error: 'Send serviceName.' }, 400);
+    const r = briefings.start(name, body.serviceName, 'owner');
+    return 'error' in r ? c.json({ error: r.error }, 409) : c.json({ ok: true }, 202);
   });
 
   async function pingProbeUrl(url: string): Promise<{ ok: boolean; status: number | null; latencyMs: number; error?: string }> {
@@ -756,6 +852,15 @@ export function createApp(deps: AppDeps) {
         (stack.tier === 'auto-minor' || stack.tier === 'auto-all') && pending.semverDiff === 'unknown' && databaseHold(stack, { ...pending, newTag }) !== 'major';
       toAgent = (decision === 'queue-agent' && !unclassifiedClick) || (pending.semverDiff === 'major' && stack.tier !== 'auto-all');
     }
+    // 0.2.2: a click swaps the image, which a database's new major does not survive, so no click installs one, whatever
+    // the policy; and no agent works on a protected stack, so sending it there is refused, not "routed".
+    const dbMajor = Boolean(pending) && databaseHold(stack, { ...pending!, newTag }) === 'major';
+    if (!stack.hold && dbMajor && !toAgent) {
+      return c.json({ error: `${serviceName} is a database, and ${newTag} is a new major version: its data has to be moved, not only its image. Quietus does not install it with a click.` }, 409);
+    }
+    if (!stack.hold && toAgent && isProtected(stack)) {
+      return c.json({ error: `${protectedJobReason(stack.name)}. ${dbMajor ? 'A new major version of a database needs its data moved, so it waits.' : 'Use Update Now to install it yourself.'}` }, 409);
+    }
     // C04 UI review P1-1: a recipe with a cost runs only once the owner approved that version; asked before the typed
     // name, so a protected stack goes approval screen, then name, once. executeUpdate asks again inside the lock.
     if (!stack.hold && !toAgent) {
@@ -803,6 +908,105 @@ export function createApp(deps: AppDeps) {
       if (err instanceof OperationConflictError) return c.json({ error: err.message }, 409);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
     }
+  });
+
+  /** The version tag that holds the image this floating service runs now, asked of the registry; or the plain reason there is none. */
+  async function runningVersionTag(ctn: ContainerRecord): Promise<{ tag: string } | { reason: string }> {
+    const { floatingTags } = db.getSettings();
+    if (!imageFloats(ctn.image, floatingTags)) return { reason: `${ctn.serviceName} already runs a version tag.` };
+    const ref = parseImageRef(ctn.image);
+    const own = (await docker.imageRepoDigests(ctn.name).catch(() => [] as string[])).map(parseImageRef).filter((d) => d.digest && d.registry === ref.registry && d.repo === ref.repo);
+    const running = [...new Set([...(ref.digest ? [ref.digest] : []), ...own.map((d) => d.digest as string)])];
+    return versionTagFor(ref, running, await docker.imageVersion(ctn.name).catch(() => null), floatingTags);
+  }
+
+  // 0.2.2: which version tag a `latest` service could switch to without changing what it runs. Read-only.
+  uiApi.get('/stacks/:name/version-tag', async (c) => {
+    const ctn = db.getStack(c.req.param('name'))?.containers.find((x) => x.serviceName === c.req.query('service'));
+    if (!ctn) return c.json({ error: 'service-not-found' }, 404);
+    return c.json(await runningVersionTag(ctn));
+  });
+
+  // The switch is an ordinary clicked update to that tag: backup, health check, rollback. The tag is looked up again here,
+  // so nothing but the running version can be put in this way.
+  uiApi.post('/stacks/:name/version-tag', async (c) => {
+    const stack = db.getStack(c.req.param('name'));
+    const body = (await c.req.json().catch(() => ({}))) as { serviceName?: unknown; tag?: unknown };
+    const ctn = stack?.containers.find((x) => x.serviceName === body.serviceName);
+    if (!stack || !ctn) return c.json({ error: 'service-not-found' }, 404);
+    const no = await adminGuard(c, stack, 'update');
+    if (no) return no;
+    if (stack.hold) return c.json({ error: heldMessage(stack.name, stack.hold) }, 409);
+    const found = await runningVersionTag(ctn);
+    if (!('tag' in found)) return c.json({ error: found.reason }, 409);
+    if (found.tag !== body.tag) return c.json({ error: `${ctn.serviceName} now matches ${found.tag}, not ${String(body.tag)}. Nothing was changed; look again.` }, 409);
+    try {
+      const res = await locks.withStackLock(stack.name, 'update', () => updater.executeUpdate(stack, ctn.serviceName, found.tag, undefined, { clicked: true }));
+      events.broadcast('state', { at: Date.now() });
+      if (res.held) return c.json({ error: res.held, held: true }, 409);
+      if (!res.ok) return c.json({ error: res.message }, 500);
+      return c.json({ ok: true, message: `${ctn.serviceName} now runs ${found.tag}, the same image as before. New versions are offered by their number.` });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, err instanceof OperationConflictError ? 409 : 500);
+    }
+  });
+
+  // 0.2.2: the owner skips the update a service waits for, with a reason and a date to look at it again. It only hides
+  // the update; nothing on the stack changes, so a protected stack asks for no typed name.
+  uiApi.post('/stacks/:name/skip', async (c) => {
+    const name = c.req.param('name');
+    const parsed = skipBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Send serviceName, newTag, a reason and a review date (YYYY-MM-DD) that is not in the past.' }, 400);
+    const { serviceName, newTag, reason, reviewOn } = parsed.data;
+    const waiting = () => {
+      const p = pendingFor(db.getStack(name), serviceName);
+      return p?.newTag === newTag ? p : null;
+    };
+    const stack = db.getStack(name);
+    if (!stack) return c.json({ error: 'stack-not-found' }, 404);
+    if (!waiting()) return c.json({ error: `No update of ${serviceName} to ${newTag} is waiting.` }, 409);
+    const busy = () => (locks.isStackLocked(name) ? c.json({ error: `${name} is busy; skip the update when that has finished.` }, 409) : null);
+    const no = busy();
+    if (no) return no;
+    const image = stack.containers.find((x) => x.serviceName === serviceName)?.image;
+    const moving = tagMoves(waiting()!, db.getSettings().floatingTags);
+    const held = moving && image ? await readTag(image, newTag) : {};
+    // The lookup took a moment: the update may have changed or started meanwhile.
+    const update = waiting();
+    if (!update) return c.json({ error: `The waiting update of ${serviceName} changed; look at it again.` }, 409);
+    const late = busy();
+    if (late) return late;
+    const skip = { update, reason, reviewOn, skippedAt: new Date().toISOString(), ...held };
+    const now = db.getStack(name)!;
+    db.updateStack(name, {
+      skippedUpdates: withSkip(now.skippedUpdates ?? [], skip),
+      pendingUpdates: (now.pendingUpdates ?? []).filter((p) => p.serviceName !== serviceName),
+    });
+    db.cancelUpdateJobs(name, serviceName, newTag);
+    db.addWorkLog({ queueId: null, stackName: name, actor: 'user', provider: null, outcome: 'info', summary: `Skipped the update of ${serviceName} from ${update.currentTag} to ${held.version ?? newTag} until ${reviewOn}`, details: reason });
+    events.broadcast('state', { at: Date.now() });
+    // The skipped jump may have hidden a smaller update under the running tag: look now, not at the next round.
+    void checkFloatingTags().catch(() => undefined);
+    const unread = moving && !held.digest;
+    return c.json({ ok: true, version: held.version ?? null, message: unread ? `Skipped. Quietus could not read which version is behind ${newTag}, so everything under that tag stays hidden until you offer it again.` : `Skipped ${held.version ?? newTag}. A newer version is offered as usual.` });
+  });
+
+  uiApi.post('/stacks/:name/skip/end', async (c) => {
+    const name = c.req.param('name');
+    const body = (await c.req.json().catch(() => ({}))) as { serviceName?: unknown; newTag?: unknown };
+    const stack = db.getStack(name);
+    if (!stack) return c.json({ error: 'stack-not-found' }, 404);
+    const skip = typeof body.serviceName === 'string' && typeof body.newTag === 'string' ? activeSkip(stack, body.serviceName, body.newTag) : undefined;
+    if (!skip) return c.json({ error: 'That update is not skipped.' }, 409);
+    const { serviceName, newTag } = skip.update;
+    const other = pendingFor(stack, serviceName);
+    db.updateStack(name, {
+      skippedUpdates: withSkipEnded(stack.skippedUpdates ?? [], serviceName, newTag, 'owner'),
+      ...(other ? {} : { pendingUpdate: { ...skip.update, detectedAt: new Date().toISOString() } }),
+    });
+    db.addWorkLog({ queueId: null, stackName: name, actor: 'user', provider: null, outcome: 'info', summary: `Offering the skipped update of ${serviceName} to ${newTag} again`, details: `It was skipped because: ${skip.reason}` });
+    events.broadcast('state', { at: Date.now() });
+    return c.json({ ok: true, message: other ? `${newTag} is offered again after the waiting update of ${serviceName}.` : `${newTag} is offered again.` });
   });
 
   // R05: an operator clears the hold a failed rollback or restore set, after checking the stack by hand. With
@@ -1771,12 +1975,13 @@ export function createApp(deps: AppDeps) {
    * state, so a restart forgets nothing and a hand rollback is offered again. A new image under the same tag counts as
    * running when the running image carries the reported digest; with no digest to compare it does not.
    */
-  async function alreadyRunning(ctn: ContainerRecord | undefined, ev: NormalizedWatcherEvent): Promise<boolean> {
+  async function alreadyRunning(ctn: ContainerRecord | undefined, ev: NormalizedWatcherEvent, sentDigest = ev.digest): Promise<boolean> {
     if (!ctn || ctn.currentTag !== ev.newTag) return false;
     if (ev.currentTag !== ev.newTag) return true;
     if (!ev.digest) return false;
     const digests = await docker.imageRepoDigests(ctn.name).catch(() => [] as string[]);
-    return digests.some((d) => d.endsWith(`@${ev.digest}`));
+    // The watcher's own digest counts too: an image pinned by it before 0.2.2 carries only that one.
+    return digests.some((d) => d.endsWith(`@${ev.digest}`) || d.endsWith(`@${sentDigest}`));
   }
 
   // WUD REST API Pull-Sync (shared by manual "Sync Now" button + automatic 15-minute background poll)
@@ -1788,31 +1993,34 @@ export function createApp(deps: AppDeps) {
     if (!url) return { found: 0, matched: 0, newlyDetected: 0 };
     wudSyncRunning = true;
     try {
-      const updates = await fetchWudUpdates(url, settings.floatingTags);
+      const { updates, unchecked, empty } = await fetchWudUpdates(url, settings.floatingTags);
       const reported = new Set(updates.map((u) => u.containerName));
       // R14: the new auto-updates of each stack, run one after another under one stack lock after the loop.
       const toRun = new Map<string, Array<{ serviceName: string; ev: (typeof updates)[number] }>>();
       let matched = 0;
       let newlyDetected = 0;
 
-      for (const ev of updates) {
+      for (const sent of updates) {
         const stack = db.listStacks().find(
-          (s) => s.name === ev.containerName || s.containers.some((ct) => ct.name === ev.containerName),
+          (s) => s.name === sent.containerName || s.containers.some((ct) => ct.name === sent.containerName),
         );
         if (!stack) continue;
         matched++;
-        const ctn = stack.containers.find((ct) => ct.name === ev.containerName) ?? stack.containers[0];
+        const ctn = stack.containers.find((ct) => ct.name === sent.containerName) ?? stack.containers[0];
         const serviceName = ctn?.serviceName ?? stack.name;
+        const ev = await withRegistryDigest(sent, ctn?.image ?? sent.image, stack.name, serviceName);
+        if (await skippedByOwner(stack, serviceName, ctn?.image ?? ev.image, ev.newTag)) continue;
         // R14: each service keeps its own pending update; only a new (service, tag) is decided on.
-        const held = pendingFor(stack, serviceName);
+        const held = pendingFor(db.getStack(stack.name), serviceName);
+        if (fixBeforeMajor(held, ev)) continue;
         // A new digest under the same tag (a floating tag rebuilt) is a new update too, compared within one container.
         const isNewTag =
           !held ||
           held.containerName !== ev.containerName ||
           held.newTag !== ev.newTag ||
-          Boolean(ev.digest && held.digest && ev.digest !== held.digest);
+          Boolean(ev.digest && held.digest && ev.digest !== held.digest && sent.digest !== held.digest);
         // Applied (its pending update cleared) while WUD still reports it: nothing to do.
-        if (isNewTag && (await alreadyRunning(stack.containers.find((ct) => ct.name === ev.containerName), ev))) continue;
+        if (isNewTag && (await alreadyRunning(stack.containers.find((ct) => ct.name === ev.containerName), ev, sent.digest))) continue;
 
         const updatedStack = db.updateStack(stack.name, {
           pendingUpdate: {
@@ -1871,6 +2079,8 @@ export function createApp(deps: AppDeps) {
             for (const { serviceName, ev } of items) {
               const stack = db.getStack(name);
               if (!stack) return;
+              // One before it on the same image moved this one too, or failed for both.
+              if (pendingFor(stack, serviceName)?.newTag !== ev.newTag || isFailedUpdate(stack, { serviceName, tag: ev.newTag, digest: ev.digest })) continue;
               const res = await updater.executeUpdate(stack, serviceName, ev.newTag, ev.digest).catch((err: unknown) => {
                 db.addWorkLog({
                   queueId: null,
@@ -1905,7 +2115,11 @@ export function createApp(deps: AppDeps) {
       // Clear stale WUD pending updates once a container is up to date (WUD no longer reports it), per service.
       for (const stack of db.listStacks()) {
         const list = stack.pendingUpdates ?? [];
-        const keep = list.filter((p) => p.watcher !== 'wud' || reported.has(p.containerName));
+        // 0.2.2: a container WUD could not check keeps its row, unless it runs that version by now; a WUD that lists
+        // nothing has not scanned yet, so nothing is cleared.
+        const unknown = (p: PendingUpdate) =>
+          empty || (unchecked.has(p.containerName) && (p.newTag === p.currentTag || stack.containers.find((ct) => ct.name === p.containerName)?.currentTag !== p.newTag));
+        const keep = list.filter((p) => p.watcher !== 'wud' || reported.has(p.containerName) || unknown(p));
         if (keep.length !== list.length) db.updateStack(stack.name, { pendingUpdates: keep });
       }
 
@@ -1961,7 +2175,16 @@ export function createApp(deps: AppDeps) {
         },
       };
       const checks = await Promise.all(db.listStacks().flatMap((s) => s.containers.map((ctn) => checkContainerFloating(ctn, deps))));
-      recordFloatingChecks(db, checks, floatingSeen, (name) => locks.isStackLocked(name) !== null);
+      const skipped = new Set<FloatingCheck>();
+      await Promise.all(
+        checks.map(async (ch) => {
+          const stack = ch.state === 'floating-behind' ? db.getStack(ch.stackName) : undefined;
+          // The digest is the one this round read; only its version may still have to be asked.
+          const read: ReadTag = async (image) => ({ digest: ch.remoteDigest, version: (ch.remoteDigest && (await limited(() => indexVersion(parseImageRef(image), ch.remoteDigest!)))) || undefined });
+          if (stack && (await skippedByOwner(stack, ch.serviceName, ch.image, ch.tag, read))) skipped.add(ch);
+        }),
+      );
+      recordFloatingChecks(db, checks, floatingSeen, (name) => locks.isStackLocked(name) !== null, (ch) => skipped.has(ch));
       events.broadcast('state', { at: Date.now() });
       return checks;
     })().finally(() => {
@@ -2343,5 +2566,5 @@ export function createApp(deps: AppDeps) {
 
   /** Every registered handler and middleware (method ALL = `.use`), straight from Hono. */
   const routes = (): Array<{ method: string; path: string }> => app.routes.map((r) => ({ method: r.method, path: r.path }));
-  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, agentSessions, recipes, loginThrottle };
+  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, loginThrottle };
 }

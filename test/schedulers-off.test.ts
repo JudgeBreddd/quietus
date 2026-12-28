@@ -88,6 +88,7 @@ function rig(t: TestContext, docker: FakeDocker): Rig {
         refreshStatsCache: job('stats'),
         syncWud: job('wud'),
         checkFloatingTags: job('floating'),
+        briefingTick: job('briefing'),
       },
       schedulersOff(env),
     );
@@ -138,7 +139,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       await r.start(env);
       await settle();
       // queue worker 5 s, health monitor 30 s, stats 60 s, backups / update window / WUD 15 min, floating tags / weekly digest 1 h
-      assert.deepEqual([...r.intervals].sort((a, b) => a - b), [5_000, 30_000, 60_000, 900_000, 900_000, 900_000, 3_600_000, 3_600_000]);
+      assert.deepEqual([...r.intervals].sort((a, b) => a - b), [5_000, 30_000, 60_000, 900_000, 900_000, 900_000, 3_600_000, 3_600_000, 3_600_000]);
       assert.deepEqual([...r.timeouts].sort((a, b) => a - b), [4_000, 10_000, 30_000]);
       assert.deepEqual(owners, [instanceId(sandboxDataDir())], 'leftover helpers are looked for, with this Quietus as the owner');
       assert.ok(docker.called().includes('subscribeEvents'), 'the monitor listens to Docker events');
@@ -192,7 +193,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'rehearsal/proxy.ts': 1,
       'rehearsal/runner.ts': 3,
       'shadow.ts': 1,
-      'updater.ts': 2,
+      'updater.ts': 3, // 0.2.2: the third waits for a one-time job inside one update
     });
   });
 

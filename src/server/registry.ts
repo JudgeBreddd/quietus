@@ -181,7 +181,7 @@ const INDEX_MAX_BYTES = 1024 * 1024;
  * One HEAD (or with `method` GET, the manifest body too), with one anonymous Bearer token round when the registry asks
  * for it. `final`: a retry cannot help.
  */
-async function headOnce(url: string, ref: ImageRef, fetch: typeof globalThis.fetch, timeoutMs: number, method: 'HEAD' | 'GET' = 'HEAD'): Promise<(RemoteDigest & { final?: boolean }) | { body: string }> {
+async function headOnce(url: string, ref: ImageRef, fetch: typeof globalThis.fetch, timeoutMs: number, method: 'HEAD' | 'GET' = 'HEAD'): Promise<(RemoteDigest & { final?: boolean }) | { body: string; more?: boolean }> {
   // No redirects: a registry must not be able to bounce Quietus to another address.
   const head = (auth?: string) =>
     fetch(url, { method, redirect: 'error', headers: { Accept: ACCEPT, ...(auth ? { Authorization: auth } : {}) }, signal: AbortSignal.timeout(timeoutMs) });
@@ -224,7 +224,7 @@ async function headOnce(url: string, ref: ImageRef, fetch: typeof globalThis.fet
   if (!res.ok) return { error: `HTTP ${res.status}` };
   if (method === 'GET') {
     const body = await cappedText(res, INDEX_MAX_BYTES);
-    return body === null ? { error: `the manifest is over ${INDEX_MAX_BYTES / 1024} KB`, final: true } : { body };
+    return body === null ? { error: `the manifest is over ${INDEX_MAX_BYTES / 1024} KB`, final: true } : { body, more: /rel="?next/i.test(res.headers.get('Link') ?? '') };
   }
   const digest = res.headers.get('Docker-Content-Digest');
   return digest?.startsWith('sha256:') ? { digest } : { error: 'the registry sent no Docker-Content-Digest' };
@@ -259,6 +259,56 @@ export async function remoteDigest(ref: ImageRef, opts: RemoteDigestOptions = {}
  * manifest. One GET, by digest: what it names never changes, so a caller may keep the answer. A failure is an error.
  */
 export async function indexDigests(ref: ImageRef, digest: string, opts: RemoteDigestOptions = {}): Promise<string[] | { error: string }> {
+  const m = await indexManifests(ref, digest, opts);
+  return Array.isArray(m) ? m.map((x) => x.digest).filter((d): d is string => typeof d === 'string') : m;
+}
+
+/**
+ * The version the index `digest` states for this machine's platform (`16.16`, `19.0-alpine3.25`), or null.
+ * ponytail: reads the index annotation only (Docker's official images carry it); an image that states its version just
+ * in its config label reads as null, and callers then compare digests.
+ */
+export async function indexVersion(ref: ImageRef, digest: string, opts: RemoteDigestOptions = {}): Promise<string | null> {
+  const m = await indexManifests(ref, digest, opts);
+  if (!Array.isArray(m)) return null;
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+  const v = m.find((x) => x.platform?.architecture === arch)?.annotations?.['org.opencontainers.image.version'];
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : null;
+}
+
+/** At most this many pages of 1000 names each. */
+const TAG_PAGES = 10;
+
+/** Every tag name of `ref`'s repo (GETs of the list, which Docker Hub does not count as pulls), up to TAG_PAGES pages. */
+export async function listTags(ref: ImageRef, opts: RemoteDigestOptions = {}): Promise<string[] | { error: string }> {
+  const scheme = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(ref.apiHost) ? 'http' : 'https';
+  if (linkLocal(ref.apiHost)) return { error: `refused: ${ref.apiHost} is a link-local address, not a registry` };
+  const all: string[] = [];
+  try {
+    for (let page = 0; page < TAG_PAGES; page++) {
+      // The next page is asked by name, never by the address the registry sends.
+      const last = all.at(-1);
+      const url = `${scheme}://${ref.apiHost}/v2/${ref.repo}/tags/list?n=1000${last ? `&last=${encodeURIComponent(last)}` : ''}`;
+      const r = await headOnce(url, ref, opts.fetch ?? globalThis.fetch, opts.timeoutMs ?? 10_000, 'GET');
+      if (!('body' in r)) return { error: 'error' in r ? r.error : 'no tag list' };
+      const tags = (JSON.parse(r.body) as { tags?: unknown }).tags;
+      const names = Array.isArray(tags) ? tags.filter((x): x is string => typeof x === 'string') : [];
+      all.push(...names);
+      if (!r.more || !names.length) break;
+    }
+    return all;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+interface IndexEntry {
+  digest?: unknown;
+  platform?: { architecture?: unknown };
+  annotations?: Record<string, unknown>;
+}
+
+async function indexManifests(ref: ImageRef, digest: string, opts: RemoteDigestOptions): Promise<IndexEntry[] | { error: string }> {
   const scheme = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(ref.apiHost) ? 'http' : 'https';
   if (linkLocal(ref.apiHost)) return { error: `refused: ${ref.apiHost} is a link-local address, not a registry` };
   if (!/^sha256:[a-f0-9]{64}$/.test(digest)) return { error: `${digest} is not a sha256 digest` };
@@ -268,8 +318,7 @@ export async function indexDigests(ref: ImageRef, digest: string, opts: RemoteDi
     // What a digest names never changes only if the body is that digest: a mismatch is an error (not kept, reads behind).
     const got = `sha256:${createHash('sha256').update(r.body).digest('hex')}`;
     if (got !== digest) return { error: `the registry sent ${got.slice(0, 19)} for ${digest.slice(0, 19)}` };
-    const m = JSON.parse(r.body) as { manifests?: Array<{ digest?: unknown }> };
-    return (m.manifests ?? []).map((x) => x.digest).filter((d): d is string => typeof d === 'string');
+    return (JSON.parse(r.body) as { manifests?: IndexEntry[] }).manifests ?? [];
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -320,15 +369,15 @@ export async function checkContainerFloating(c: ContainerRecord, deps: FloatingD
 
 /**
  * Stores the checks on their stacks. floating-behind: a pending update for the service (diff `unknown`, the new digest,
- * watcher `registry`) unless another container of the service holds it, or a watcher (WUD, Diun) holds it for any tag; the same digest again keeps its time. Not on a tier that could never act on it (`pinned` ignores it; on `agent-only` the
- * agent would pull by tag, which nothing may do): there a registry pending update of
- * the container is cleared. floating-current, pinned and unpinnable clear a registry pending update of that container
+ * watcher `registry`) unless another container of the service holds it, or a watcher (WUD, Diun) holds it for any tag; the same digest again keeps its time. Not on `pinned`, which ignores updates: there
+ * a registry pending update of the container is cleared. floating-current, pinned and unpinnable clear a registry pending update of that container
  * (never a watcher's, never another container's).
  * A stack an operation holds (`isLocked`) is not written: an update may be finishing, and the next round checks again.
+ * A new image the owner skipped (`isSkipped`) is not pending: a registry row for it is cleared.
  * could-not-check leaves the pending update alone and is logged once per container and error (`seen`, kept by the
  * caller).
  */
-export function recordFloatingChecks(db: QuietusDB, checks: FloatingCheck[], seen: Set<string>, isLocked: (stackName: string) => boolean = () => false): void {
+export function recordFloatingChecks(db: QuietusDB, checks: FloatingCheck[], seen: Set<string>, isLocked: (stackName: string) => boolean = () => false, isSkipped: (c: FloatingCheck) => boolean = () => false): void {
   for (const c of checks) {
     const stack = db.getStack(c.stackName);
     if (!stack) continue;
@@ -359,24 +408,29 @@ export function recordFloatingChecks(db: QuietusDB, checks: FloatingCheck[], see
       db.updateStack(c.stackName, { pendingUpdate: rest });
     }
     const mine = p?.watcher === 'registry' && p.containerName === c.containerName;
+    if (c.state === 'floating-behind' && isSkipped(c)) {
+      if (mine) db.clearPendingUpdate(c.stackName, c.serviceName);
+      continue;
+    }
     if (c.state === 'floating-behind' && c.remoteDigest) {
-      // decideUpdateAction's 'ignore' and 'queue-agent' (a held stack only notifies, so it keeps the pending update).
-      if (!stack.hold && (stack.tier === 'pinned' || stack.tier === 'agent-only')) {
+      // decideUpdateAction's 'ignore' (a held stack only notifies, so it keeps the pending update).
+      if (!stack.hold && stack.tier === 'pinned') {
         if (mine) db.clearPendingUpdate(c.stackName, c.serviceName);
         continue;
       }
       if (p && p.containerName !== c.containerName) continue;
-      // A watcher's pending update (any tag) is never replaced: as a registry one it would be held for every caller.
-      if (p && p.watcher !== 'registry') continue;
+      // A watcher's pending update is not replaced, except its jump to another major: that hid the fix within this one
+      // (PostgreSQL 16.16 behind "16 -> 19"). The jump comes back once the fix is in (fixBeforeMajor keeps it out until then).
+      if (p && p.watcher !== 'registry' && !(p.semverDiff === 'major' && p.currentTag === c.tag && p.newTag !== c.tag)) continue;
       const ev = { containerName: c.containerName, image: c.image, currentTag: c.tag, newTag: c.tag, semverDiff: 'unknown' as const, watcher: 'registry' as const, digest: c.remoteDigest };
       if (p?.digest !== c.remoteDigest) {
         db.updateStack(c.stackName, { pendingUpdate: { serviceName: c.serviceName, containerName: c.containerName, currentTag: c.tag, newTag: c.tag, semverDiff: 'unknown', watcher: 'registry', detectedAt: new Date().toISOString(), digest: c.remoteDigest } });
       }
       // R13 / review r1: auto-minor sends an unclassified update (a new image of a floating tag) to the agent, as the
       // WUD sync and the webhook do (decideUpdateAction; not imported: watchers.ts imports this file), and auto-all a
-      // database whose tag does not say its major (U04). Agent-only stays
-      // out (above). The pending update stays too, for the owner's click.
-      if (!stack.hold && !stack.operatorStopped && (stack.tier === 'auto-minor' || (stack.tier === 'auto-all' && databaseHold(stack, ev))) && !isFailedUpdate(stack, { serviceName: c.serviceName, tag: c.tag, digest: c.remoteDigest })) {
+      // database whose tag does not say its major (U04). Agent-only sends every
+      // update (0.2.2); the agent's update takes this row's digest. The pending update stays too, for the owner's click.
+      if (!stack.hold && !stack.operatorStopped && (stack.tier === 'agent-only' || stack.tier === 'auto-minor' || (stack.tier === 'auto-all' && databaseHold(stack, ev))) && !isFailedUpdate(stack, { serviceName: c.serviceName, tag: c.tag, digest: c.remoteDigest })) {
         db.queueAgentUpdate(c.stackName, c.serviceName, ev);
       }
     } else if (mine && (c.state === 'floating-current' || c.state === 'pinned' || c.state === 'unpinnable')) {

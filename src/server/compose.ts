@@ -846,13 +846,14 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
  * in the .env variable; a digest already there is replaced, never doubled. Every file it changes is backed up first
  * and listed in `backups` (restoreComposeEdit puts them all back). Throws ImageTagNotEditableError, having written
  * nothing, when the tag position cannot be edited safely or the digest is not `sha256:` and 64 lowercase hex.
+ * `also`: services on the same image that move with it, in the same edit; one whose tag cannot be edited is left as it is.
  */
 export async function updateServiceImageTag(
   composePath: string,
   serviceName: string,
   newTag: string,
   commitIfGit = true,
-  opts: { digest?: string } = {},
+  opts: { digest?: string; also?: string[] } = {},
 ): Promise<ComposeEditResult> {
   if (opts.digest !== undefined && !DIGEST.test(opts.digest)) {
     throw new ImageTagNotEditableError(`"${opts.digest}" is not an image digest (sha256: and 64 hex characters); nothing was written`);
@@ -874,16 +875,33 @@ export async function updateServiceImageTag(
     svc.set('image', plan.image);
     atomicWritePreservingOwner(composePath, doc.toString());
   }
+  const edit = { backups: [{ file: changed, backupPath }] };
+  for (const other of opts.also ?? []) {
+    try {
+      const o = readServiceImage(composePath, other);
+      const p = planTagEdit(composePath, o.imageVal, pinned);
+      const file = p.kind === 'env' ? p.envPath : composePath;
+      if (p.kind === 'image') o.svc.set('image', p.image);
+      const text = p.kind === 'env' ? setEnvValue(p.envRaw, p.varName, pinned) : o.doc.toString();
+      if (text === fs.readFileSync(file, 'utf8')) continue; // the edit above moved it already (a shared variable)
+      backUpOnce(file, edit);
+      atomicWritePreservingOwner(file, text);
+    } catch (err) {
+      if (err instanceof ImageTagNotEditableError) continue;
+      restoreComposeEdit(edit);
+      throw err;
+    }
+  }
 
   let gitCommitted = false;
   if (commitIfGit) {
-    gitCommitted = await maybeGitCommit(composePath, [changed], `quietus: update ${serviceName} to ${pinned}`);
+    gitCommitted = await maybeGitCommit(composePath, edit.backups.map((b) => b.file), `quietus: update ${serviceName} to ${pinned}`);
   }
 
   return {
     composePath,
     backupPath,
-    backups: [{ file: changed, backupPath }],
+    backups: edit.backups,
     previousImage: imageVal,
     varName: plan.varName,
     gitCommitted,
@@ -982,15 +1000,16 @@ function imageRepo(ref: string): string {
  * R04: compares what Compose resolves every service's image to before and after an edit, so Quietus never
  * re-implements Compose's interpolation. Returns the image to pull: the updated service's old resolved repo with
  * `newTag`. Throws ImageTagNotEditableError when another service moved too (a shared variable) or the updated one did
- * not land on that image (something else decides it). Names services and image references only.
+ * not land on that image (something else decides it). A service in `also` may move, to that same image only. Names
+ * services and image references only.
  */
-export function checkResolvedImages(before: ServiceImages, after: ServiceImages, serviceName: string, newTag: string, varName: string | null, digest?: string): string {
+export function checkResolvedImages(before: ServiceImages, after: ServiceImages, serviceName: string, newTag: string, varName: string | null, digest?: string, also: string[] = []): string {
   const refuse = (why: string) => new ImageTagNotEditableError(`Quietus will not edit the image of "${serviceName}" automatically: ${why}. Change the tag by hand.`);
   const was = before[serviceName];
   if (!was) throw refuse('Compose resolves no image for it');
   const want = `${imageRepo(was)}:${newTag}${digest ? `@${digest}` : ''}`;
   if (/[\s${}]/.test(want)) throw refuse(`the image it would pull (${want}) is not a plain reference`);
-  const moved = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((s) => s !== serviceName && before[s] !== after[s]);
+  const moved = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((s) => s !== serviceName && before[s] !== after[s] && !(also.includes(s) && after[s] === want));
   if (moved.length) {
     throw refuse(`the edit would also change ${moved.map((s) => `${s} (${before[s] ?? 'none'} -> ${after[s] ?? 'none'})`).join(', ')}, which share${moved.length === 1 ? 's' : ''} the tag`);
   }
@@ -1012,20 +1031,25 @@ export function checkResolvedImages(before: ServiceImages, after: ServiceImages,
  * is the client's ComposeNotStartedError (nothing ran). Commits to git only once the edit is kept.
  * With `digest` (C03) the edit pins and `pullRef` is `repo@sha256:...`: pulling the floating tag would move the local
  * tag. Without one, `pullRef` is `newImage`.
+ * `together` says which other services on the very same image may move in this edit; `movedToo` names the ones that did.
  */
 export async function editServiceImageTagChecked(
   composePath: string,
   serviceName: string,
   newTag: string,
   resolveImages: () => Promise<ServiceImages>,
-  opts: { digest?: string } = {},
-): Promise<ComposeEditResult & { newImage: string; pullRef: string }> {
+  opts: { digest?: string; together?: (service: string, image: string) => boolean } = {},
+): Promise<ComposeEditResult & { newImage: string; pullRef: string; movedToo: string[] }> {
   assertImageTagEditable(composePath, serviceName);
   const before = await resolveImages();
-  const edit = await updateServiceImageTag(composePath, serviceName, newTag, false, opts);
+  const also = Object.keys(before).filter((s) => s !== serviceName && before[s] === before[serviceName] && opts.together?.(s, before[s]!));
+  const edit = await updateServiceImageTag(composePath, serviceName, newTag, false, { digest: opts.digest, also });
   let newImage: string;
+  let movedToo: string[];
   try {
-    newImage = checkResolvedImages(before, await resolveImages(), serviceName, newTag, edit.varName, opts.digest);
+    const after = await resolveImages();
+    newImage = checkResolvedImages(before, after, serviceName, newTag, edit.varName, opts.digest, also);
+    movedToo = also.filter((s) => after[s] === newImage);
   } catch (err) {
     restoreComposeEdit(edit);
     throw err;
@@ -1035,7 +1059,7 @@ export async function editServiceImageTagChecked(
     edit.backups.map((b) => b.file),
     `quietus: update ${serviceName} to ${newTag}${opts.digest ? `@${opts.digest}` : ''}`,
   );
-  return { ...edit, newImage, pullRef: opts.digest ? `${imageRepo(newImage)}@${opts.digest}` : newImage, gitCommitted };
+  return { ...edit, newImage, movedToo, pullRef: opts.digest ? `${imageRepo(newImage)}@${opts.digest}` : newImage, gitCommitted };
 }
 
 /** An image reference's repo without tag, digest, `docker.io/` or `library/`, to match a `RepoDigests` entry against it. */

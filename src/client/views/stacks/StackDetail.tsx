@@ -17,24 +17,30 @@ import {
 } from 'lucide-react';
 import type { BackupRecord, FleetStatsSnapshot, PendingUpdate, StackFileItem, StackImageInfo, StackRecord } from '@shared/types';
 import { forgetGaveUp } from '@shared/types';
-import { findFailedUpdate, wasInterrupted } from '@shared/failed-update';
+import { findFailedUpdate, runningUpdate, wasInterrupted } from '@shared/failed-update';
+import { manualMoveFor } from '@shared/manual-move';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { CodeEditor } from '@/components/ui/code-editor-lazy';
 import { InfoTip } from '@/components/info-tip';
 import { Input, Textarea } from '@/components/inputs';
+import { BriefingNote } from '@/components/briefing';
+import { SkippedUpdateRow } from '@/components/skipped-update';
 import { RehearsalControls } from '@/components/rehearsal-controls';
 import { tierNote, waitsForApproval } from '@/lib/rehearsal';
-import { api } from '@/lib/api';
+import { api, type UpdateOptions } from '@/lib/api';
 import { confirmAction, promptText } from '@/lib/confirm';
+import { activeSkips, lastSkip, skippedVersion } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
 import { backupNotes, floatingNote, formatBytes, formatRelative, putBackIfUnchanged } from '@/lib/utils';
 import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { LogsDialog } from './LogsDialog';
 import { PurgeDialog } from './PurgeDialog';
+import { SkipDialog } from './SkipDialog';
 import { ReleaseNotesDialog, type ReleaseNotesData } from './ReleaseNotesDialog';
 import {
+  activityLine,
   API_TIERS,
   askForeignVolumes,
   BACKUP_SCHEDULES,
@@ -44,8 +50,10 @@ import {
   confirmTier,
   detectStackStatefulness,
   isProtected,
+  updateChoices,
   LIFECYCLE_BUSY,
   type Status,
+  stoppedForBackup,
   TIER_FEEDBACK,
   TIERS,
 } from './shared';
@@ -79,8 +87,9 @@ export function StackDetail(props: {
   usedHostPorts: number[];
   suggestedPort: { port: number; usedCount: number } | null;
   findNextFreePort: () => Promise<void>;
-  updatingStack: string | null;
-  runUpdate: (stackName: string, pending: PendingUpdate, approvedRecipeId?: string) => Promise<void>;
+  /** The update clicked on this page and still running: its stack and service. */
+  updatingStack: { stack: string; service: string } | null;
+  runUpdate: (stackName: string, pending: PendingUpdate, opts?: UpdateOptions) => Promise<void>;
   /** X01: the files with unsaved edits, so the sheet can ask before it closes. */
   onDirtyChange: (paths: string[]) => void;
   /** X08: the open tab lives in the URL hash, so a reload and a link keep it. */
@@ -102,6 +111,7 @@ export function StackDetail(props: {
   const logsPreRef = useRef<HTMLPreElement | null>(null);
   const [images, setImages] = useState<StackImageInfo[]>([]);
   const [purgeOpen, setPurgeOpen] = useState(false);
+  const [skipping, setSkipping] = useState<PendingUpdate | null>(null);
   const [fileHistory, setFileHistory] = useState<Array<{ backupRelPath: string; sizeBytes: number; mtime: string }>>([]);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [releaseNotesData, setReleaseNotesData] = useState<ReleaseNotesData | null>(null);
@@ -111,6 +121,45 @@ export function StackDetail(props: {
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; message: string } | null>(null);
 
+  /** 0.2.2: the owner installs it here, also where the policy would send it to the agent; asked first then (a protected stack asks for its name). */
+  const updateNow = async (p: PendingUpdate) => {
+    const { now, routed } = updateChoices(selected, p);
+    const force = routed && now;
+    if (force && !waitsForApproval(p) && (p.semverDiff === 'major' || !isProtected(selected))) {
+      const yes = await confirmAction({
+        title: `Update ${p.serviceName} to ${p.newTag} now?`,
+        description: `${p.semverDiff === 'major' ? 'This is a new major version: read its release notes first. ' : ''}Quietus installs it itself, without the agent, and puts the old version back if the new one does not come up healthy.`,
+        confirmLabel: 'Update Now',
+      });
+      if (!yes) return;
+    }
+    await runUpdate(selected.name, p, force ? { force } : {});
+  };
+  /** 0.2.2: from `latest` to the version tag of the very image that runs now; the server finds it and checks it again. */
+  const switchToVersion = async (serviceName: string, currentTag: string) => {
+    setBusy(true, 'Looking up the version…');
+    setStatusMsg(`Looking up which version ${serviceName} runs...`, 'working');
+    try {
+      const { tag, reason } = await api.versionTag(selected.name, serviceName);
+      if (!tag) return setStatusError(new Error(reason ?? 'No version tag found.'));
+      setStatusMsg(null);
+      const yes = await confirmAction({
+        title: `Switch ${serviceName} from ${currentTag} to ${tag}?`,
+        description: `${tag} is the version it runs now, so the app itself does not change. Quietus makes its usual backup, recreates the container, and puts the old line back if it does not come up healthy.`,
+        confirmLabel: `Switch to ${tag}`,
+      });
+      if (!yes) return;
+      setBusy(true, 'Switching…');
+      setStatusMsg(`Switching ${serviceName} to ${tag}...`, 'working');
+      const r = await api.switchToVersionTag(selected.name, serviceName, tag);
+      await onRefresh();
+      setStatusMsg(r.message);
+    } catch (err) {
+      setStatusError(err, 'Switch failed');
+    } finally {
+      setBusy(false);
+    }
+  };
   const isSelf = selected.name === 'quietus' || selected.containers.some((c) => c.name === 'quietus');
   const fileContent = activeFilePath ? (fileDrafts[activeFilePath] ?? '') : '';
   const dirtyPaths = Object.keys(fileDrafts).filter((p) => fileDrafts[p] !== savedFiles[p]);
@@ -560,7 +609,18 @@ export function StackDetail(props: {
             ))}
           </div>
 
-          {status && <StatusBanner status={status} className="mt-2" />}
+          {selected.activity ? (
+            <div role="status" data-testid="stack-activity" className="mt-2 break-words rounded-md border border-info/40 bg-info/10 px-3 py-2 text-xs">
+              {activityLine(selected)}
+            </div>
+          ) : (
+            selected.lastUpdate && (
+              <div data-testid="last-update" className="mt-2 break-words text-xs text-muted-foreground">
+                Last update, {formatRelative(selected.lastUpdate.createdAt)}: <span className={selected.lastUpdate.outcome === 'updated' ? '' : 'text-warn'}>{selected.lastUpdate.summary}</span>
+              </div>
+            )
+          )}
+          {status && !(status.kind === 'working' && selected.activity) && <StatusBanner status={status} className="mt-2" />}
         </CardHeader>
 
         <CardContent className="space-y-5">
@@ -570,12 +630,12 @@ export function StackDetail(props: {
               {(() => {
                 const diagnosed = selected.containers.filter(
                   (c) =>
-                    c.diagnosis ||
-                    !(
+                    !stoppedForBackup(selected, c) &&
+                    (c.diagnosis || !(
                       c.health === 'sleeping' ||
                       (c.state === 'exited' && c.exitCode === 0) ||
                       (c.state === 'running' && c.health !== 'unhealthy')
-                    ),
+                    )),
                 );
                 if (diagnosed.length === 0) return null;
                 return (
@@ -607,12 +667,39 @@ export function StackDetail(props: {
                       <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background/60 px-3 py-2 text-xs">
                         <div className="min-w-0">
                           <span className="font-medium">{c.name}</span>
+                          {stoppedForBackup(selected, c) && <span className="ml-2 text-muted-foreground">stopped for the backup, comes back by itself</span>}
                           <div className="break-all font-mono text-xs text-muted-foreground">Current: {c.image}</div>
                           {c.database && (selected.tier === 'auto-all' || selected.tier === 'auto-minor') && (
                             <div className="text-xs text-muted-foreground" data-testid="database-majors-note">
                               database: majors need you
                             </div>
                           )}
+                          {(() => {
+                            const waiting = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name);
+                            const stuck = waiting && !updateChoices(selected, waiting).agent && !updateChoices(selected, waiting).now;
+                            const before = waiting && lastSkip(selected, waiting.serviceName);
+                            const move = waiting && manualMoveFor(selected, waiting.serviceName, waiting.newTag);
+                            return (
+                              <>
+                                {move && (
+                                  <div className="break-words text-warn" data-testid="manual-move">
+                                    {move.tag} needs its data moved by hand first: &ldquo;{move.manualMove}&rdquo; Quietus leaves it and newer versions to you.
+                                  </div>
+                                )}
+                                {stuck && (
+                                  <div className="break-words text-warn" data-testid="database-major-waits">
+                                    {waiting.newTag} is a new major version of a database. Its data has to be moved first, so no button installs it.
+                                  </div>
+                                )}
+                                {waiting && <BriefingNote stack={selected} pending={waiting} />}
+                                {before && (
+                                  <div className="break-words text-warn" data-testid="skipped-before">
+                                    You skipped {skippedVersion(before)} on {before.skippedAt.slice(0, 10)}: {before.reason}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                           {(() => {
                             const cs = fleetStats?.byContainer[c.name];
                             if (!cs) return null;
@@ -630,44 +717,62 @@ export function StackDetail(props: {
                           {(() => {
                             // R14: each container row shows its own service's pending update.
                             const cp = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name) ?? null;
-                            return cp ? (
+                            if (!cp) return <Badge variant="outline">Tag: {c.currentTag}</Badge>;
+                            const choices = updateChoices(selected, cp);
+                            const sends = choices.agent;
+                            return (
                             <>
                               <Badge variant="warning">Latest: {cp.newTag}</Badge>
                               {(() => {
                                 const p = cp;
                                 const f = findFailedUpdate(selected, { serviceName: p.serviceName, tag: p.newTag, digest: p.digest });
-                                return f ? (
+                                if (manualMoveFor(selected, p.serviceName, p.newTag) && !runningUpdate(selected)) return <Badge variant="destructive">Needs a manual move</Badge>;
+                                return f && f !== runningUpdate(selected) ? (
                                   <Badge variant="destructive" className="min-w-0 max-w-full" title={f.message}>
                                     <span className="truncate">
-                                      Update to {f.tag} {wasInterrupted(f) ? 'was interrupted' : 'failed'} {formatRelative(f.failedAt)}
+                                      {f.retryAt ? `Download of ${f.tag} failed` : `Update to ${f.tag} ${wasInterrupted(f) ? 'was interrupted' : 'failed'}`} {formatRelative(f.failedAt)}
                                     </span>
                                   </Badge>
                                 ) : null;
                               })()}
+                              {(choices.agent || choices.now) && (
                               <Button
                                 size="sm"
                                 variant="default"
                                 className="h-6 px-2 text-[0.75rem]"
                                 // C03: a registry pending update with no digest is refused (409);
                                 // the row's hold line says why.
-                                disabled={busy || updatingStack !== null || Boolean(cp.heldReason)}
+                                disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
                                 title={cp.heldReason}
                                 data-testid="update-button"
                                 onClick={() => {
                                   // A recipe with a cost: the server answers with the approval screen's recipe (409), never applies it.
-                                  void runUpdate(selected.name, cp);
+                                  if (sends && !(choices.now && waitsForApproval(cp))) void runUpdate(selected.name, cp);
+                                  else void updateNow(cp);
                                 }}
                               >
-                                {updatingStack === selected.name
+                                {(updatingStack?.stack === selected.name && updatingStack.service === cp.serviceName) || runningUpdate(selected)?.serviceName === cp.serviceName
                                   ? 'Updating...'
                                   : waitsForApproval(cp)
                                     ? 'Review and approve'
-                                    : selected.tier === 'agent-only' ||
-                                      (cp.semverDiff === 'major' && selected.tier !== 'auto-all') ||
-                                      (cp.databaseHold === 'major' && selected.tier !== 'unassigned' && selected.tier !== 'pinned')
-                                    ? 'Send to Agent'
-                                    : 'Update Now'}
+                                    : sends
+                                      ? 'Send to Agent'
+                                      : 'Update Now'}
                               </Button>
+                              )}
+                              {sends && choices.now && !waitsForApproval(cp) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[0.75rem]"
+                                  disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
+                                  title="Install it here, without the agent"
+                                  data-testid="update-now"
+                                  onClick={() => void updateNow(cp)}
+                                >
+                                  Update Now
+                                </Button>
+                              )}
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -688,15 +793,42 @@ export function StackDetail(props: {
                               >
                                 Notes
                               </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-[0.75rem]"
+                                disabled={busy || Boolean(selected.briefingNow)}
+                                title="An AI agent reads the release notes and open bug reports, then says go, wait or move. Takes a few minutes and uses your AI plan."
+                                data-testid="brief-me"
+                                onClick={async () => {
+                                  setStatusMsg(null);
+                                  try {
+                                    await api.briefUpdate(selected.name, cp.serviceName);
+                                    await onRefresh();
+                                  } catch (err) {
+                                    setStatusError(err, 'Could not start the briefing');
+                                  }
+                                }}
+                              >
+                                {selected.briefingNow === cp.serviceName ? 'Reading up...' : 'Brief me'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-[0.75rem]"
+                                disabled={busy || updatingStack !== null}
+                                title="Hide this version, with a reason; a newer one is still offered"
+                                onClick={() => setSkipping(cp)}
+                              >
+                                Skip
+                              </Button>
                               <RehearsalControls key={`${selected.name}/${cp.serviceName}`} stack={selected.name} pending={cp} disabled={busy || updatingStack !== null} />
                             </>
-                          ) : (
-                            <Badge variant="outline">Tag: {c.currentTag}</Badge>
                           );
                           })()}
                           <Badge
                             variant={
-                              c.health === 'sleeping' || (c.state === 'exited' && c.exitCode === 0)
+                              c.health === 'sleeping' || (c.state === 'exited' && c.exitCode === 0) || stoppedForBackup(selected, c)
                                 ? 'secondary'
                                 : c.state === 'running' && c.health !== 'unhealthy'
                                   ? 'success'
@@ -790,7 +922,21 @@ export function StackDetail(props: {
                             className="flex basis-full items-start gap-1.5 rounded-sm border-l-2 border-warn/60 bg-muted/40 px-2 py-1 text-[0.75rem] leading-snug text-foreground/80"
                           >
                             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden />
-                            <span className="min-w-0">{floatingNote(c)}</span>
+                            <div className="min-w-0 space-y-1">
+                              <div>{floatingNote(c)}</div>
+                              {selected.tier !== 'pinned' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[0.75rem]"
+                                  disabled={busy || updatingStack !== null || Boolean(selected.activity)}
+                                  data-testid="switch-version-tag"
+                                  onClick={() => void switchToVersion(c.serviceName, c.currentTag)}
+                                >
+                                  Switch to a version tag
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -798,6 +944,37 @@ export function StackDetail(props: {
                   })}
                 </div>
               </div>
+
+              {activeSkips(selected).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium">Skipped ({activeSkips(selected).length})</div>
+                  {activeSkips(selected).map((k) => (
+                    <SkippedUpdateRow key={`${k.update.serviceName}/${k.update.newTag}`} skip={k}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[0.75rem]"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setStatusMsg(null);
+                          try {
+                            const r = await api.endSkip(selected.name, k.update.serviceName, k.update.newTag);
+                            await onRefresh();
+                            setStatusMsg(r.message);
+                          } catch (err) {
+                            setStatusError(err, 'Could not offer it again');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Offer again
+                      </Button>
+                    </SkippedUpdateRow>
+                  ))}
+                </div>
+              )}
 
               <StackTools key={selected.name} stack={selected} busy={busy} />
 
@@ -1462,6 +1639,7 @@ export function StackDetail(props: {
         combinedLogs={combinedLogs}
         onReload={() => void loadStack(selected.name)}
       />
+      <SkipDialog stackName={selected.name} pending={skipping} onClose={() => setSkipping(null)} busy={busy} setBusy={setBusy} setStatusMsg={setStatusMsg} onRefresh={onRefresh} />
       <PurgeDialog
         open={purgeOpen}
         onOpenChange={setPurgeOpen}

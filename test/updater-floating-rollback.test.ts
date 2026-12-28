@@ -157,7 +157,7 @@ describe('R30: the rollback of a by-tag pull runs the image the service had befo
     const res = await r.updater.executeUpdate(r.stack, 'app', 'latest');
 
     assert.equal(res.rolledBack, false);
-    const row = r.db.listWorkLogs(20).find((l) => l.outcome === 'error' && /did NOT restore everything/.test(l.summary));
+    const row = r.db.listWorkLogs(20).find((l) => l.outcome === 'rollback-failed' && /did NOT restore everything/.test(l.summary));
     assert.match(row?.details ?? '', new RegExp(`docker tag ${OLD} ${r.ref}`));
   });
 

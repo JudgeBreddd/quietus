@@ -263,3 +263,8 @@ body {
   border: 2px solid transparent;
   background-clip: padding-box;
 }
+
+/* The browser draws the calendar button of a date field itself: black, unless it is told the theme is dark. */
+.dark input[type="date"] {
+  color-scheme: dark;
+}

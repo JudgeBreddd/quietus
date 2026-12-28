@@ -5,9 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/inputs';
 import { formatBytes } from '@/lib/utils';
+import { activeSkips, reviewDue, skippedVersion } from '@/lib/skips';
+import { runningUpdate } from '@shared/failed-update';
 import { getStackStatus, issueContainers, TIERS } from './shared';
 
-export type StatusFilter = 'all' | 'ok' | 'issue' | 'down' | 'loose' | 'updates';
+export type StatusFilter = 'all' | 'ok' | 'issue' | 'down' | 'loose' | 'updates' | 'skipped';
 export type SortBy = 'name' | 'issues' | 'ram' | 'cpu';
 
 /** Search, tier, status, sort, label and tag filters above the list. */
@@ -26,7 +28,7 @@ export function StackFilterBar(props: {
   setFilterTag: (v: string) => void;
   filterLabel: string;
   setFilterLabel: (v: string) => void;
-  statusCounts: { ok: number; issue: number; down: number; loose: number; updates: number };
+  statusCounts: { ok: number; issue: number; down: number; loose: number; updates: number; skipped: number };
   allTags: string[];
   allDetectedLabels: string[];
 }) {
@@ -82,6 +84,9 @@ export function StackFilterBar(props: {
           </Button>
           <Button size="sm" variant={filterStatus === 'updates' ? 'default' : 'outline'} aria-pressed={filterStatus === 'updates'} onClick={() => setFilterStatus(filterStatus === 'updates' ? 'all' : 'updates')}>
             updates ({statusCounts.updates})
+          </Button>
+          <Button size="sm" variant={filterStatus === 'skipped' ? 'default' : 'outline'} aria-pressed={filterStatus === 'skipped'} onClick={() => setFilterStatus(filterStatus === 'skipped' ? 'all' : 'skipped')}>
+            skipped ({statusCounts.skipped})
           </Button>
         </div>
         <div className="flex items-center gap-1.5 text-xs">
@@ -148,7 +153,7 @@ export function StackList(props: {
   filtered: StackRecord[];
   selectedName: string | undefined;
   queue: QueueItem[];
-  updatingStack: string | null;
+  updatingStack: { stack: string; service: string } | null;
   fleetStats: FleetStatsSnapshot | null;
   stackDetectedLabels: Map<string, string[]>;
   onSelect: (name: string) => void;
@@ -197,7 +202,7 @@ export function StackList(props: {
                       : { text: 'ok', variant: 'success' };
             const primary = s.containers[0];
             const activeJob = queue.find((q) => q.stackName === s.name && (q.status === 'running' || q.status === 'pending'));
-            const isUpdatingNow = updatingStack === s.name;
+            const isUpdatingNow = updatingStack?.stack === s.name || Boolean(runningUpdate(s));
             const st = fleetStats?.byStack[s.name];
             const usage = st && (st.memUsedBytes !== 0 || st.cpuPercent !== 0) ? ` · ${formatBytes(st.memUsedBytes)} · ${st.cpuPercent}%` : '';
             const labels = stackDetectedLabels.get(s.name) ?? [];
@@ -257,7 +262,14 @@ export function StackList(props: {
                   </div>
                 </td>
                 <td className="px-2 py-2 align-top">
-                  {s.pendingUpdate ? <span className="text-warn">Latest: {s.pendingUpdate.newTag}</span> : <span className="text-muted-foreground">Up to date</span>}
+                  {s.pendingUpdate && <div className="text-warn">Latest: {s.pendingUpdate.newTag}</div>}
+                  {activeSkips(s).map((k) => (
+                    <div key={`${k.update.serviceName}/${k.update.newTag}`} className="text-muted-foreground" title={k.reason}>
+                      Skipped: {skippedVersion(k)}
+                      {reviewDue(k) && <span className="text-warn"> · review due</span>}
+                    </div>
+                  ))}
+                  {!s.pendingUpdate && activeSkips(s).length === 0 && <span className="text-muted-foreground">Up to date</span>}
                 </td>
                 <td className="hidden px-2 py-2 align-top lg:table-cell">
                   <div className="flex flex-wrap gap-1">

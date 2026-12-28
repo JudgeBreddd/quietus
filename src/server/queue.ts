@@ -341,6 +341,12 @@ export class WorkQueueWorker {
       summary: mask(o.summary + notes),
       details: o.details ? mask(o.details) : null,
     });
+    // 0.2.2: the agent often finds it before any try does ("2.x needs PostgreSQL and a manual data export").
+    const { serviceName, newTag, digest } = item.payload;
+    if (o.outcome !== 'updated' && typeof serviceName === 'string' && typeof newTag === 'string') {
+      const said = this.agentLogsFor(item.id).map((l) => `${l.summary}\n${l.details ?? ''}`).join('\n');
+      this.updater.noteManualMove(item.stackName, { serviceName, tag: newTag, ...(typeof digest === 'string' ? { digest } : {}) }, mask(said));
+    }
     if (o.outcome === 'updated' || o.outcome === 'fixed') void this.push?.raise(o.outcome, item.stackName);
     if (o.status === 'escalated') {
       void this.push?.raise('gave-up', item.stackName, () => this.db.getQueueItem(item.id)?.status === 'escalated');

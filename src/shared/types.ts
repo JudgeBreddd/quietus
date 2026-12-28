@@ -113,6 +113,16 @@ export interface ContainerWhy {
 
 export type BackupSchedule = 'off' | 'every-12h' | 'daily-03' | 'weekly-sun-03';
 
+/** 0.2.2: the operation that holds a stack now (its lock), for the page. */
+export interface StackActivity {
+  op: string;
+  startedAt: string;
+  /** Where an update is, in plain words. */
+  step?: string;
+  /** Containers Quietus itself stopped for the backup: down on purpose, not a fault. */
+  stopped?: string[];
+}
+
 export interface StackRecord {
   name: string;
   tier: UpdateTier;
@@ -140,8 +150,18 @@ export interface StackRecord {
   pendingUpdates?: PendingUpdate[];
   /** The last failed update per service (R02): automatic paths never try that tag (and digest) again; a success of that service clears its entry. */
   failedUpdates?: FailedUpdate[];
+  /** 0.2.2: updates the owner skipped, one per service and tag, and those skipped before (`ended`), whose reason is shown again. */
+  skippedUpdates?: SkippedUpdate[];
+  /** 0.2.2: the last update briefing of each service (briefing.ts). */
+  briefings?: Briefing[];
+  /** 0.2.2: set on read for the UI (never stored): the service an agent is reading about now. */
+  briefingNow?: string;
   /** Volumes of another Compose project an operator confirmed this stack may use (r01b); `up` treats them as its own. */
   confirmedForeignVolumes?: string[];
+  /** 0.2.2: set on read for the UI (never stored): the operation running on this stack now. */
+  activity?: StackActivity;
+  /** 0.2.2: set on read for the UI (never stored): how the last update of this stack ended. */
+  lastUpdate?: Pick<WorkLogEntry, 'outcome' | 'summary' | 'createdAt'>;
   /** R05: the stack is held after a failed rollback (see StackHold); null or absent when not held. */
   hold?: StackHold | null;
   /**
@@ -202,6 +222,44 @@ export interface FailedUpdate {
   failedAt: string;
   /** 'interrupted' while the update runs: a Quietus restart mid-update leaves it, so the update is not retried on its own. */
   message: string;
+  /** 0.2.2: only the download failed, for a reason that passes; from this time on the update may run by itself again. */
+  retryAt?: string;
+  /** How many times Quietus tried this download by itself, for the wait before the next one. */
+  tries?: number;
+  /** 0.2.2: the sentence (log or agent) that says the data has to be moved by hand. Blocks newer versions too. */
+  manualMove?: string;
+}
+
+/** 0.2.2: an update the owner chose not to see. It covers the version behind the tag, not the tag: 19.1 is offered when 19.0 was skipped. */
+export interface SkippedUpdate {
+  /** The pending update as it was when skipped; put back when the skip is ended by hand. */
+  update: PendingUpdate;
+  reason: string;
+  skippedAt: string;
+  /** When Quietus asks the owner to look at it again (YYYY-MM-DD). The skip itself stays until it is ended. */
+  reviewOn: string;
+  /** What the tag held when skipped, when the registry said so. With neither, a moving tag is skipped whole. */
+  digest?: string;
+  version?: string;
+  /** Set when it no longer hides anything: the owner ended it, or a newer version came. Kept for its reason. */
+  ended?: { at: string; by: 'owner' | 'newer-version' };
+}
+
+/** 0.2.2: what an agent said about an update after reading its release notes and bug reports. Advice: it holds nothing back. */
+export interface Briefing {
+  serviceName: string;
+  currentTag: string;
+  newTag: string;
+  digest?: string;
+  /** `move`: something has to be changed by hand first. `unsure`: the notes do not settle it. `failed`: no answer. */
+  verdict: 'go' | 'wait' | 'move' | 'unsure' | 'failed';
+  why: string;
+  points: string[];
+  /** How many releases' notes the agent was given. */
+  releases: number;
+  at: string;
+  by: 'owner' | 'quietus';
+  provider?: string;
 }
 
 export interface BackupRecord {
@@ -405,6 +463,8 @@ export interface QuietusSettings {
   agentMaxAttempts: number;
   /** C05: after an unattended update failed twice, send an agent at a copy by itself. Off by default; the owner's own "send an agent" is not gated by it. */
   agentOnFailedUpdate: boolean;
+  /** 0.2.2: brief the owner on each new major version by itself, a few a day. Off by default: each one uses the AI plan. */
+  briefBigUpdates: boolean;
   /** U02: Quietus logs what it would have done and does nothing by itself; the owner's own clicks still run. On for a new install (index.ts). */
   watchOnly: boolean;
   sandboxDriver: SandboxDriver;

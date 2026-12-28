@@ -172,6 +172,11 @@ export class FakeDocker implements DockerApi {
     this.holdCheck = fn;
   };
   /** Without an override: every container has restart policy `no` (nothing to pin or give back). */
+  finishedAt: DockerApi['finishedAt'] = (...a) => {
+    if (this.overrides.finishedAt) return this.run('finishedAt', a);
+    this.calls.push({ method: 'finishedAt', args: a });
+    return Promise.resolve(null);
+  };
   restartPolicy: DockerApi['restartPolicy'] = (...a) => {
     if (this.overrides.restartPolicy) return this.run('restartPolicy', a);
     this.calls.push({ method: 'restartPolicy', args: a });
@@ -218,6 +223,18 @@ export class FakeDocker implements DockerApi {
   imageRepoDigests: DockerApi['imageRepoDigests'] = (...a) => {
     if (this.overrides.imageRepoDigests) return this.run('imageRepoDigests', a);
     this.calls.push({ method: 'imageRepoDigests', args: a });
+    return Promise.resolve([]);
+  };
+  /** Without an override: the image states no version. */
+  imageVersion: DockerApi['imageVersion'] = (...a) => {
+    if (this.overrides.imageVersion) return this.run('imageVersion', a);
+    this.calls.push({ method: 'imageVersion', args: a });
+    return Promise.resolve(null);
+  };
+  /** Without an override: nothing listens, so an update waits for no port. */
+  listeningPorts: DockerApi['listeningPorts'] = (...a) => {
+    if (this.overrides.listeningPorts) return this.run('listeningPorts', a);
+    this.calls.push({ method: 'listeningPorts', args: a });
     return Promise.resolve([]);
   };
   removeRestoreHelpers: DockerApi['removeRestoreHelpers'] = (...a) => this.run('removeRestoreHelpers', a);

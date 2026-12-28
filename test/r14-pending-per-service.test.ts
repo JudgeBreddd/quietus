@@ -61,10 +61,11 @@ function rig(t: TestContext) {
   const monitor = new HealthMonitor(db, docker, updater, () => undefined, stacksDir);
   const start = () => createApp({ cfg, db, docker, backups, updater, events, locks, idempotency: new IdempotencyCache(), worker, monitor });
   let { syncWudFromApi } = start();
+  let raw: unknown[] | null = null;
   let reported: Array<[string, string]> = [['app', '1.1.0'], ['app-worker', '1.2.0']];
   // WUD keeps reporting what it last scanned: the running tag it saw then (1.0.0), and the newer one.
   t.mock.method(globalThis, 'fetch', async () =>
-    new Response(JSON.stringify(reported.map(([name, tag]) => ({ name, image: { name: 'example/app', tag: { value: '1.0.0' } }, result: { tag }, updateAvailable: true })))),
+    new Response(JSON.stringify(raw ?? reported.map(([name, tag]) => ({ name, image: { name: 'example/app', tag: { value: '1.0.0' } }, result: { tag }, updateAvailable: true })))),
   );
   /** One WUD poll, then wait for the updates it started to finish. */
   const poll = async () => {
@@ -76,6 +77,8 @@ function rig(t: TestContext) {
     db, locks, updater, calls, poll, runs,
     syncWudFromApi: (url: string) => syncWudFromApi(url),
     report: (r: Array<[string, string]>) => (reported = r),
+    /** WUD's answer as is, for the rows it could not check. */
+    answer: (rows: unknown[]) => (raw = rows),
     /** Quietus restarts: a new app on the same database (nothing kept in memory). */
     restart: () => ({ syncWudFromApi } = start()),
   };
@@ -129,6 +132,25 @@ describe('R14: WUD sync keeps one pending update per service', () => {
     r.report([['app', '1.1.0']]);
     await r.locks.withStackLock('app', 'manual-update', () => r.syncWudFromApi('http://wud.test'));
     assert.deepEqual(r.db.getStack('app')?.pendingUpdates?.map((p) => `${p.serviceName}:${p.newTag}`), ['web:1.1.0']);
+  });
+
+  it('0.2.2: a container WUD could not check keeps its pending update; one it found up to date, or that runs it by now, does not', async (t) => {
+    const r = rig(t);
+    r.db.updateStack('app', { tier: 'unassigned' });
+    const waiting = () => (r.db.getStack('app')?.pendingUpdates ?? []).map((p) => `${p.serviceName}:${p.newTag}`).sort();
+    const row = (name: string, more: object) => ({ name, image: { name: 'example/app', tag: { value: '1.0.0' } }, updateAvailable: false, ...more });
+    await r.poll();
+    assert.deepEqual(waiting(), ['web:1.1.0', 'worker:1.2.0']);
+    r.answer([row('app', { error: { message: 'Request failed with status code 429' } }), row('app-worker', { error: { message: 'timeout' } })]);
+    await r.poll();
+    assert.deepEqual(waiting(), ['web:1.1.0', 'worker:1.2.0'], 'an error was read as "up to date"');
+    r.answer([]);
+    await r.poll();
+    assert.deepEqual(waiting(), ['web:1.1.0', 'worker:1.2.0'], 'a WUD that has not scanned yet cleared the list');
+    r.runs('web', '1.1.0');
+    r.answer([row('app', { error: { message: 'timeout' } }), row('app-worker', {})]);
+    await r.poll();
+    assert.deepEqual(waiting(), []);
   });
 
   it('old data: a row with one pending update stored as an object (before R14) reads as a list of one and keeps it when another service is added', (t) => {

@@ -5,8 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { RecipeApprovalDialog } from '@/components/recipe-approval';
-import { api } from '@/lib/api';
+import { api, type UpdateOptions } from '@/lib/api';
 import { confirmAction } from '@/lib/confirm';
+import { activeSkips } from '@/lib/skips';
 import { setLeaveGuard, useRoute } from '@/lib/route';
 import { BulkPolicyDialog } from './stacks/BulkPolicyDialog';
 import { HostImagesDialog } from './stacks/HostImagesDialog';
@@ -62,7 +63,7 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
     });
   const busy = (busyBy['*']?.n ?? 0) > 0;
   const setBusy = (on: boolean) => setBusyFor('*', on);
-  const [updatingStack, setUpdatingStack] = useState<string | null>(null);
+  const [updatingStack, setUpdatingStack] = useState<{ stack: string; service: string } | null>(null);
   /** X05: the last message, tagged with its stack (null: the whole screen) so a late answer never shows on another stack. */
   const [status, setStatus] = useState<Status | null>(null);
   const say = (stack: string | null) => (msg: string | null, kind: 'ok' | 'working' = 'ok') => setStatus(msg === null ? null : { kind, text: msg, stack });
@@ -73,20 +74,20 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
    * on a recipe with a cost is a 409 naming the recipe; the screen shows that recipe, and Approve sends its id back.
    * `changed`: the recipe approved before was replaced by a newer version meanwhile (P2-1).
    */
-  const [approval, setApproval] = useState<{ stack: string; pending: PendingUpdate; recipeId: string; changed: boolean } | null>(null);
-  const runUpdate = async (stackName: string, pending: PendingUpdate, approvedRecipeId?: string) => {
+  const [approval, setApproval] = useState<{ stack: string; pending: PendingUpdate; recipeId: string; changed: boolean; force: boolean } | null>(null);
+  const runUpdate = async (stackName: string, pending: PendingUpdate, opts: UpdateOptions = {}) => {
     setBusyFor(stackName, true, 'Updating…');
-    setUpdatingStack(stackName);
+    setUpdatingStack({ stack: stackName, service: pending.serviceName });
     say(stackName)(`Updating ${stackName} (${pending.currentTag} -> ${pending.newTag})...`, 'working');
     try {
-      const r = await api.triggerUpdate(stackName, pending.serviceName, pending.newTag, approvedRecipeId);
+      const r = await api.triggerUpdate(stackName, pending.serviceName, pending.newTag, opts);
       await onRefresh();
       say(stackName)(r.message || `Updated ${stackName} to ${pending.newTag}.`);
     } catch (err) {
       const e = err as { needsApproval?: boolean; recipeId?: string };
       if (e.needsApproval && e.recipeId) {
         say(stackName)(null);
-        setApproval({ stack: stackName, pending, recipeId: e.recipeId, changed: approvedRecipeId !== undefined });
+        setApproval({ stack: stackName, pending, recipeId: e.recipeId, changed: opts.approvedRecipeId !== undefined, force: opts.force === true });
         return;
       }
       await onRefresh();
@@ -134,6 +135,7 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
     let down = 0;
     let loose = 0;
     let updates = 0;
+    let skipped = 0;
     for (const s of stacks) {
       const st = getStackStatus(s);
       if (st === 'ok') ok++;
@@ -141,15 +143,17 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
       else if (st === 'down') down++;
       else loose++;
       if (s.pendingUpdate) updates++;
+      if (activeSkips(s).length > 0) skipped++;
     }
-    return { ok, issue, down, loose, updates };
+    return { ok, issue, down, loose, updates, skipped };
   }, [stacks]);
 
   const filtered = stacks
     .filter((s) => {
       if (filterTier !== 'all' && s.tier !== filterTier) return false;
       if (filterStatus === 'updates' && !s.pendingUpdate) return false;
-      if (filterStatus !== 'all' && filterStatus !== 'updates' && getStackStatus(s) !== filterStatus) return false;
+      if (filterStatus === 'skipped' && activeSkips(s).length === 0) return false;
+      if (filterStatus !== 'all' && filterStatus !== 'updates' && filterStatus !== 'skipped' && getStackStatus(s) !== filterStatus) return false;
       if (filterTag !== 'all' && !s.tags.includes(filterTag)) return false;
       if (filterLabel !== 'all' && !(stackDetectedLabels.get(s.name) ?? []).includes(filterLabel)) return false;
       if (search.trim() && !s.name.toLowerCase().includes(search.trim().toLowerCase())) return false;
@@ -407,7 +411,7 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
           onApprove={() => {
             const a = approval;
             setApproval(null);
-            void runUpdate(a.stack, a.pending, a.recipeId);
+            void runUpdate(a.stack, a.pending, { approvedRecipeId: a.recipeId, force: a.force });
           }}
         />
       )}

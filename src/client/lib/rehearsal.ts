@@ -65,6 +65,13 @@ export function rehearsalBadge(row: RehearsalRowView): { label: string; variant:
   return { label: 'Not rehearsed', variant: 'secondary' };
 }
 
+/** Why the newest try did not run, for the update row: without it a click that ends at once looks like nothing happened. */
+export function notRehearsedWhy(row: RehearsalRowView | null): string | null {
+  if (!row?.finishedAt || (row.result !== null && row.result !== 'not rehearsed')) return null;
+  const [first, ...more] = row.reasons;
+  return first ? `Last try did not run: ${first.replace(/^not rehearsed: /, '')}${more.length ? ` (and ${more.length} more, in the report)` : ''}` : null;
+}
+
 /**
  * C01-ui P3-8: under a recipe hold the newest rehearsal is an earlier run (a hold means no run proved the recipe now in
  * force), so its badge says what that run was for and is never green: "Rehearsal passed · no recipe", "· recipe <id>",

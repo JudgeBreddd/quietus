@@ -34,6 +34,8 @@ export interface Attempt {
   alerted?: boolean;
   /** The try stopped before it changed anything (no compose file, the edit refused): another try refuses the same way. */
   untouched?: boolean;
+  /** Only the download failed, for a reason that passes: nothing was changed, and the updater tries again later. */
+  later?: boolean;
   /** An agent's recipe the apply gate refused (it waits for the owner): nothing ran on live, so it is not a try. */
   refused?: boolean;
 }
@@ -79,6 +81,10 @@ export async function runLadder(deps: LadderDeps): Promise<LadderResult> {
   let waiting = '';
   /** null = go on; else the result: a broken restore ends the ladder with its own alert. */
   const checked = async (a: Attempt): Promise<LadderResult | null> => {
+    if (!a.ok && a.later) {
+      deps.log('ladder: the download failed, nothing was changed; tried again later');
+      return { state: 'gave-up', attempts, last: a };
+    }
     if (!a.ok && a.untouched) {
       await deps.alert(`Update of ${subject} was not applied: ${a.message.replace(/\.$/, '')}. Nothing was changed by this try; the stack stays on the old version.${dataLine()} Quietus will not try this version again on its own. ${GET_ME}`);
       deps.log('ladder: the try changed nothing and would refuse again; stopped');
