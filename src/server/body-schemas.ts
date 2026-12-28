@@ -181,6 +181,7 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   apiTiers: z.array(z.object({ tier: z.enum(['L0', 'L1', 'L2', 'L3']), label: text, description: text, allowedActions: texts, allowlistedCommands: texts }).passthrough()),
   pinnedImages: texts,
   labelRules: z.array(z.object({ id: text, labelKey: text, matchValue: text.optional(), badge: text }).passthrough()),
+  sablierUrl: text,
   rehearsalDir: text,
   rehearsalCopyMaxMb: amount,
   rehearsalSettleMaxS: amount,

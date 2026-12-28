@@ -23,6 +23,7 @@ import { composeReads } from './rehearsal/recipe-copy.js';
 import { containerDbKind, imageDbKind } from './rehearsal/mounts.js';
 import { bare, type CostlyRecipePolicy, liveUnsupported, namedServices, type Recipe, recipeEnvNames, recipeSecrets, type RecipeStore, type ReplayDeps, replay, replayGate, staleReason } from './rehearsal/recipe.js';
 import { redact } from './rehearsal/runner.js';
+import { AWAKE_SESSION, isUp, requestSession, sablierGroups, UPDATE_SESSION, usesSablier } from './sablier.js';
 import { runShadowDryRun, type ShadowDryRunResult } from './shadow.js';
 import { decideUpdateAction, isWithinUpdateWindow } from './watchers.js';
 import { NO_NETWORK } from './why.js';
@@ -447,6 +448,121 @@ export class StackUpdater {
     );
   }
 
+  /** The stack's containers as Docker lists them now, and its Sablier groups without what the owner stopped. */
+  private async sablierNow(stackName: string): Promise<{ containers: ContainerRecord[]; groups: ContainerRecord[][] }> {
+    const containers = (await this.docker.listContainers()).filter((c) => c.stackName === stackName);
+    const marks = this.db.getStack(stackName)?.operatorStopped ?? {};
+    return { containers, groups: sablierGroups(containers.filter((c) => !marks[c.name])) };
+  }
+
+  /** Starts a whole Sablier group on one timer and waits until it is ready; without Sablier's help, through Docker. */
+  private async wakeGroup(stack: StackRecord, group: readonly ContainerRecord[], duration: string): Promise<void> {
+    const url = this.db.getSettings().sablierUrl;
+    let why = '';
+    if (url) {
+      try {
+        return await requestSession(url, group.map((c) => c.name), { duration, wait: true });
+      } catch (err) {
+        why = err instanceof Error ? err.message : String(err);
+      }
+    }
+    const down = (await this.docker.listContainers()).filter((c) => !isUp(c) && group.some((g) => g.name === c.name));
+    const failed = await this.startStopped(down.map((c) => c.name));
+    for (const f of failed) why += `${why ? '; ' : ''}${f.name}: ${f.error}`;
+    if (why) this.sablierNote(stack.name, `Waking ${stack.name}: ${url ? 'Sablier did not do it, so Quietus started it through Docker' : 'not all of it started'}`, why);
+    if (down.length > failed.length) await this.waitForHealthy(stack, '', stack.startupGraceSec);
+  }
+
+  private sablierNote(stackName: string, summary: string, details: string | null = null): void {
+    this.db.addWorkLog({ queueId: null, stackName, actor: 'quietus', provider: null, outcome: 'info', summary, details });
+  }
+
+  /**
+   * 0.2.3: runs an update with the Sablier group of its services awake, then hands the group back. A recreated container
+   * loses its Sablier timer while its siblings keep theirs, so the database would go to sleep alone under a running app:
+   * one new session for all of them after the update puts them back on one timer. A group that slept gets Sablier's
+   * default session, one that was awake AWAKE_SESSION. A single container that was awake is left as it was: nothing says
+   * it had a timer at all, and a new one would stop a game server somebody is playing on.
+   */
+  private async whileAwake<T>(stack: StackRecord, services: readonly string[], run: (stack: StackRecord) => Promise<T>): Promise<T> {
+    if (!stack.containers.some(usesSablier)) return run(stack);
+    const groups = (await this.sablierNow(stack.name)).groups
+      .filter((g) => g.some((c) => services.includes(c.serviceName)))
+      .map((members) => ({ members, slept: !members.some(isUp) }))
+      .filter((g) => g.slept || g.members.length > 1);
+    if (!groups.length) return run(stack);
+    this.locks.note(stack.name, { step: 'waking the app' });
+    for (const g of groups) await this.wakeGroup(stack, g.members, UPDATE_SESSION);
+    try {
+      // The record too: the ladder reads the stack from it. No sleep mark is left, or a new version that crashes reads as asleep.
+      this.db.clearAsleep(stack.name, groups.flatMap((g) => g.members.map((c) => c.name)));
+      this.db.upsertDiscoveredContainers(await this.docker.listContainers());
+      return await run(this.db.getStack(stack.name) ?? stack);
+    } finally {
+      // Never the update's outcome: it is over, and what is wrong here is only said.
+      await this.handBack(stack.name, groups).catch((err: unknown) => this.sablierNote(stack.name, `Giving ${stack.name} back to Sablier failed`, err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  private async handBack(stackName: string, groups: ReadonlyArray<{ members: ContainerRecord[]; slept: boolean }>): Promise<void> {
+    // Held after a failed restore: a session would start what was left stopped on purpose.
+    if (this.db.getStack(stackName)?.hold) return;
+    const url = this.db.getSettings().sablierUrl;
+    for (const { members, slept } of groups) {
+      const names = members.map((c) => c.name);
+      let why: string | null = null;
+      if (url) {
+        try {
+          await requestSession(url, names, slept ? {} : { duration: AWAKE_SESSION });
+          this.sablierNote(stackName, slept ? `${names.join(', ')} slept before the update; Sablier puts them back to sleep` : `${names.join(', ')} share one Sablier timer again after the update`);
+          continue;
+        } catch (err) {
+          why = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (slept) {
+        // The apps first, their database last.
+        const dbLast = [...members].sort((a, b) => Number(Boolean(containerDbKind(a))) - Number(Boolean(containerDbKind(b))));
+        for (const c of dbLast) await this.docker.containerLifecycle(c.name, 'stop');
+        this.db.markAsleep(stackName, names);
+        this.sablierNote(stackName, `${names.join(', ')} slept before the update; Quietus put them back to sleep`, why);
+      } else if (why) this.sablierNote(stackName, `${names.join(', ')} may not go to sleep together until the next visit`, why);
+    }
+  }
+
+  /** The Sablier groups with a part asleep while another part is up. */
+  halfAsleep(containers: readonly ContainerRecord[]): ContainerRecord[][] {
+    return sablierGroups(containers).filter((g) => g.some((c) => !isUp(c)) && g.some(isUp));
+  }
+
+  /**
+   * 0.2.3: an app that fails while a part of its Sablier group (its database) sleeps needs that part, not an agent.
+   * True when the group was woken. False leaves the failure to the usual path: nothing sleeps, watch-only is on, or it
+   * was already woken less than an hour ago and that did not last.
+   */
+  async wakeHalfAsleep(stack: StackRecord): Promise<boolean> {
+    if (!stack.containers.some(usesSablier) || this.db.getSettings().watchOnly) return false;
+    if (Date.now() - (this.wokenAt.get(stack.name) ?? 0) < 3600_000) return false;
+    try {
+      return await this.locks.withStackLock(stack.name, 'wake', async () => {
+        const half = this.halfAsleep((await this.sablierNow(stack.name)).groups.flat());
+        if (!half.length) return false;
+        this.wokenAt.set(stack.name, Date.now());
+        for (const g of half) {
+          await this.wakeGroup(stack, g, AWAKE_SESSION);
+          const up = g.filter(isUp).map((c) => c.name).join(', ');
+          this.sablierNote(stack.name, `Woke ${g.filter((c) => !isUp(c)).map((c) => c.name).join(', ')}: it slept while ${up} was running and failing without it`);
+        }
+        return true;
+      });
+    } catch (err) {
+      if (!(err instanceof OperationConflictError)) this.sablierNote(stack.name, `Waking ${stack.name} failed`, err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  private readonly wokenAt = new Map<string, number>();
+
   stopWindowScheduler(): void {
     if (this.windowTimer) clearInterval(this.windowTimer);
   }
@@ -672,7 +788,9 @@ export class StackUpdater {
     try {
       const replays = plan && 'recipe' in plan ? plan : undefined;
       // C04: an unattended update that replays a rehearsed recipe climbs the failure ladder; an owner click is one try.
-      res = replays && !req.clicked ? await this.ladder(stack, serviceName, newTag, digest, replays, waitHours !== undefined) : await this.applyUpdate(stack, serviceName, newTag, digest, replays);
+      res = await this.whileAwake(stack, [serviceName, ...mates], (awake) =>
+        replays && !req.clicked ? this.ladder(awake, serviceName, newTag, digest, replays, waitHours !== undefined) : this.applyUpdate(awake, serviceName, newTag, digest, replays),
+      );
       // R33: outside the ladder (whose alert appends it) the failure itself names what the restored backup did not hold:
       // this message is the failed-update record, the click's answer and the queued fix's summary.
       if (!res.alerted && res.skippedNote && !(replays && !req.clicked)) res = { ...res, message: `${res.message}. Backup: ${res.skippedNote}.` };
@@ -1477,6 +1595,7 @@ export class StackUpdater {
     const fresh = await this.docker.listContainers();
     // R11: a container the owner stopped is not judged, by anyone (the monitor, a job's wait, the agent's health.check).
     const marks = this.db.getStack(stack.name)?.operatorStopped ?? {};
+    const asleep = this.db.asleep(stack.name);
     const targets = fresh.filter((c) => c.stackName === stack.name && (!serviceName || c.serviceName === serviceName) && !marks[c.name]);
     if (targets.length === 0) return { healthy: false, reason: 'No matching containers found' };
 
@@ -1489,6 +1608,7 @@ export class StackUpdater {
       // Sablier scale-to-zero containers stopped via SIGTERM (exit 143) or created-not-yet-started (exit 0) are intentionally sleeping
       if (
         c.health === 'sleeping' ||
+        (c.state === 'exited' && asleep.includes(c.name)) ||
         (c.labels?.['sablier.enable'] === 'true' &&
           ((c.state === 'exited' && c.exitCode === 143) || (c.state === 'created' && (c.exitCode === 0 || c.exitCode === null))))
       ) {

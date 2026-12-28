@@ -47,6 +47,7 @@ import { RecipeStore } from './rehearsal/recipe.js';
 import { createRehearsalRoutes } from './rehearsal/routes.js';
 import { LOCK_KEY, RehearsalRunner, checkRehearsalDir, defaultSelfImage } from './rehearsal/runner.js';
 import { RehearsalStore } from './rehearsal/store.js';
+import { sablierUrlRefusal } from './sablier.js';
 import { instanceId, SANDBOX_API_ALIAS, sandboxDataDir } from './sandbox.js';
 import { PushAlerts, type PushOptions, type PushRefusal } from './push.js';
 import { setupChecks } from './setup-check.js';
@@ -2363,7 +2364,8 @@ export function createApp(deps: AppDeps) {
     const checked = parseSettingsPatch(raw, db.getSettings());
     if (!checked.ok && checked.refusal.code !== 'invalid-field') return c.json(checked.refusal, 400);
     const body = (checked.ok ? checked.patch : raw) as Record<string, unknown>;
-    const bad = await rehearsalDirRefusal(body);
+    if (typeof body.sablierUrl === 'string') body.sablierUrl = body.sablierUrl.trim();
+    const bad = (await rehearsalDirRefusal(body)) ?? (typeof body.sablierUrl === 'string' && body.sablierUrl ? await sablierUrlRefusal(body.sablierUrl) : null);
     if (bad) return c.json({ error: bad }, 400);
     if ('restoreAllowedReaders' in body) {
       const r = body.restoreAllowedReaders;

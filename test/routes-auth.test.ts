@@ -260,6 +260,21 @@ describe('stack PATCH refuses server-only fields (UI route)', () => {
 // c01 review P3: the rehearsal dir is checked when it is saved (settings PATCH and config import), and a dir left
 // behind by a change is remembered for the boot sweep.
 describe('rehearsal dir at save time', () => {
+  it('refuses a Sablier address that does not answer with 400 and keeps the old one; empty turns it off', async () => {
+    const ctx = await setup();
+    const login = await ctx.app.request('/api/auth/login', json('POST', { username: 'admin', password: 'correct-horse-battery' }));
+    const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const patch = (body: object) => ctx.app.request('/api/settings', json('PATCH', body, { Cookie: cookie }));
+    for (const bad of ['sablier:10000', 'http://127.0.0.1:1']) {
+      const res = await patch({ sablierUrl: bad });
+      assert.equal(res.status, 400);
+      assert.match(await res.text(), /Sablier/);
+    }
+    assert.equal(ctx.db.getSettings().sablierUrl, '');
+    assert.equal((await patch({ sablierUrl: '  ' })).status, 200);
+    assert.equal(ctx.db.getSettings().sablierUrl, '');
+  });
+
   it('refuses an unusable rehearsalDir with 400 and keeps the old one; remembers the dir a change leaves', async () => {
     const ctx = await setup();
     const login = await ctx.app.request('/api/auth/login', json('POST', { username: 'admin', password: 'correct-horse-battery' }));

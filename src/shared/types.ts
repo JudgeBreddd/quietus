@@ -496,6 +496,8 @@ export interface QuietusSettings {
   apiTiers: ApiTierPolicy[];
   pinnedImages?: string[];
   labelRules?: LabelRule[];
+  /** 0.2.3: where Sablier answers (http://sablier:10000); '' = Quietus wakes sleeping apps through Docker. */
+  sablierUrl?: string;
   /** Rehearsal (C01). Scratch dir for copies and dumps; '' = rehearsals off. */
   rehearsalDir?: string;
   rehearsalCopyMaxMb?: number;

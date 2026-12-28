@@ -66,6 +66,20 @@ services:
 - **Labels never take `protected` off.** They can add it.
 - **Labels baked into an image are ignored,** so no image can set its own policy. If yours has the same value as the image's, it is ignored too.
 
+## Apps that Sablier puts to sleep
+
+[Sablier](https://github.com/sablierapp/sablier) stops an app nobody uses and starts it on the next visit. Quietus knows its containers by the label `sablier.enable=true`. A stop of one from outside Quietus counts as sleep: no alarm, and its updates go on.
+
+Set **Settings → Sablier** to the address where Quietus reaches Sablier, such as `http://sablier:10000`. It is tried when you save. Then:
+
+- **An update wakes the app first**, all of it, and lets it go back to sleep afterwards.
+- **The parts of an app sleep and wake together.** An update replaces a container and Sablier forgets its timer, so without this the database could fall asleep under a running app. Give the containers of one app the same `sablier.group` label.
+- **An app that fails while its database sleeps** is woken instead of sent to the agent. If it fails again within the hour, the agent gets it.
+
+An app of a single container that was awake gets no new timer, so an update does not put a game server to sleep while somebody plays. Without an address, Quietus starts a sleeping app for its update and stops it again by itself.
+
+To keep an app off, stop it in Quietus. A `docker stop` by hand on a Sablier container looks the same as sleep.
+
 ## Behind a reverse proxy
 
 Set `QUIETUS_TRUST_PROXY_HOPS` to the number of proxies in front of Quietus: `1` for a single nginx, Caddy or Traefik. Without it, every visitor shares the proxy's address, and five failed logins by anyone lock everyone out for up to 15 minutes.

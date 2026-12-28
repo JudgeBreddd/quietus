@@ -169,6 +169,7 @@ export function defaultSettings(): QuietusSettings {
     apiTiers: DEFAULT_API_TIERS,
     pinnedImages: [],
     labelRules: DEFAULT_LABEL_RULES,
+    sablierUrl: '',
     rehearsalDir: '',
     rehearsalCopyMaxMb: 5000,
     rehearsalSettleMaxS: 300,
@@ -495,6 +496,12 @@ export class QuietusDB {
       // Column already exists
     }
     try {
+      // 0.2.3: the containers Sablier put to sleep, a JSON list of names (see markAsleep).
+      this.sqlite.exec('ALTER TABLE stacks ADD COLUMN sablier_asleep_json TEXT');
+    } catch {
+      // Column already exists
+    }
+    try {
       this.sqlite.exec('ALTER TABLE stacks ADD COLUMN briefings_json TEXT');
     } catch {
       // Column already exists
@@ -751,6 +758,8 @@ export class QuietusDB {
       for (const c of containers) {
         seenIds.add(c.id);
         upsertStack.run(c.stackName, c.composeFile, now);
+        if (c.state === 'running') this.clearAsleep(c.stackName, [c.name]);
+        const asleep = c.state === 'exited' && this.asleep(c.stackName).includes(c.name);
         upsertContainer.run(
           c.id,
           c.name,
@@ -759,9 +768,9 @@ export class QuietusDB {
           c.image,
           c.currentTag,
           c.state,
-          c.health,
+          asleep ? 'sleeping' : c.health,
           c.exitCode,
-          c.diagnosis ?? null,
+          asleep ? null : (c.diagnosis ?? null),
           c.startedAt,
           c.composeFile,
           JSON.stringify(c.ports),
@@ -1020,6 +1029,28 @@ export class QuietusDB {
     const marks = { ...this.getStack(stackName)?.operatorStopped };
     for (const n of containerNames) marks[n] ??= at;
     this.writeOperatorStopped(stackName, marks);
+  }
+
+  /**
+   * 0.2.3: containers Sablier put to sleep. Docker's exit code alone does not say it: an app that is slow to stop is
+   * killed (137) and some end with 1, which reads as a crash. Cleared when the container runs again.
+   */
+  asleep(stackName: string): string[] {
+    const row = this.sqlite.prepare('SELECT sablier_asleep_json AS j FROM stacks WHERE name = ?').get(stackName) as { j: string | null } | undefined;
+    return row?.j ? (JSON.parse(row.j) as string[]) : [];
+  }
+
+  markAsleep(stackName: string, names: readonly string[]): void {
+    this.writeAsleep(stackName, [...new Set([...this.asleep(stackName), ...names])]);
+  }
+
+  clearAsleep(stackName: string, names: readonly string[]): void {
+    const now = this.asleep(stackName);
+    if (now.some((n) => names.includes(n))) this.writeAsleep(stackName, now.filter((n) => !names.includes(n)));
+  }
+
+  private writeAsleep(stackName: string, names: string[]): void {
+    this.sqlite.prepare('UPDATE stacks SET sablier_asleep_json = ? WHERE name = ?').run(names.length ? JSON.stringify(names) : null, stackName);
   }
 
   /** R11: clears the operator's stop mark of these containers (they started again), or of every container. */

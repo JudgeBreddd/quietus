@@ -49,6 +49,8 @@ export interface DockerEvent {
   time: number;
   /** R11: a `kill` event's signal as Docker reports it (`15`, or a name such as `SIGHUP`). */
   signal?: string;
+  /** The container is one Sablier starts and stops (`sablier.enable=true`). */
+  sablier?: boolean;
 }
 
 /** Is this process in a container, and which one (R03 fix 3/7). `selfId` from /proc/self/mountinfo, else null. */
@@ -1558,6 +1560,7 @@ export class DockerClient {
                     stackName: attrs['com.docker.compose.project'] || containerName,
                     time: parsed.time ?? Math.floor(Date.now() / 1000),
                     ...(attrs.signal ? { signal: attrs.signal } : {}),
+                    ...(attrs['sablier.enable'] === 'true' ? { sablier: true } : {}),
                   });
                 }
               } catch {

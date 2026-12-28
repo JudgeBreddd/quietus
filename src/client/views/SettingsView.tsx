@@ -707,6 +707,33 @@ export function SettingsView(props: {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Sablier</CardTitle>
+          <CardDescription>
+            Sablier puts apps to sleep when nobody uses them. Quietus wakes a sleeping app to update it and then lets it sleep again.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="max-w-md space-y-1">
+            <label htmlFor="sablier-url" className="text-xs font-medium">
+              Sablier address (empty = Quietus starts and stops sleeping apps itself)
+            </label>
+            <Input
+              id="sablier-url"
+              className="font-mono text-xs"
+              defaultValue={settings.sablierUrl ?? ''}
+              placeholder="http://sablier:10000"
+              onBlur={(e) => void onSave({ sablierUrl: e.target.value.trim() })}
+            />
+            <SavedTick state={saved} field="sablierUrl" />
+            <p className="text-[0.75rem] text-muted-foreground">
+              With it, the containers of one app always sleep and wake together. Quietus must be able to reach this address; it is tried when you save.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Auto-Detected Docker Label Rules */}
       <Card>
         <CardHeader>
