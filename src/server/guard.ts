@@ -509,6 +509,7 @@ export function protectedResourceRefusal(
 /** Compose lifecycle op -> guard action; `pull` only fetches images and is not guarded. */
 export const LIFECYCLE_ACTION: Readonly<Record<string, GuardAction | undefined>> = {
   up: 'compose-up',
+  recreate: 'compose-up',
   stop: 'stop',
   down: 'down',
   restart: 'restart',

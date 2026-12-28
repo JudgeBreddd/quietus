@@ -32,6 +32,17 @@ export function buildAgentInstructions(
   const service = (item.payload as QueueItem['payload'] | undefined)?.serviceName;
   const notesQuery = typeof service === 'string' ? `?service=${encodeURIComponent(service)}` : '';
 
+  const can = new Set(tierPolicy?.allowedActions);
+  const how = [
+    ['stack.update', 'installs the waiting update the safe way: backup, new image, health check, rollback if it fails. `params.service` names the service. Use it for an update instead of `compose.edit` and `compose.up`. It can take several minutes; if your request times out, do not send it again, read `context/stack` to see what happened.'],
+    ['compose.recreate', 'makes new containers even when nothing changed (`params.service` for one service): the fix for a container that lost its network.'],
+    ['compose.pull', 'downloads the images the compose file names; nothing restarts.'],
+    ['stack.start', 'starts one container (`params.container`).'],
+    ['stack.stop', 'stops one container (`params.container`) or the whole stack. Start again what you stopped before you finish.'],
+    ['stack.remove', 'removes the containers and networks; volumes and files stay. Bring the stack back with `compose.up`.'],
+    ['compose.clean-orphans', 'starts the stack and removes containers no longer in its compose file.'],
+  ].flatMap(([name, text]) => (can.has(name!) ? [`- \`${name}\`: ${text}`] : []));
+
   return [
     `# Quietus Agent Session: ${stack.name}`,
     '',
@@ -56,6 +67,7 @@ export function buildAgentInstructions(
     `- Allowed actions: \`${allowed}\``,
     `- Allowlisted container exec commands: ${execList}`,
     `- \`POST ${apiBaseUrl}/api/agent/action\` with \`{ "stack": "${stack.name}", "action": "<name>", "params": { ... } }\``,
+    ...how,
     '',
     '## Required Finish Step',
     `Before exiting, POST your concise plain-English work log entry to \`POST ${apiBaseUrl}/api/agent/worklog\`:`,

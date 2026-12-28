@@ -23,6 +23,7 @@ import { bare, type CostlyRecipePolicy, liveUnsupported, namedServices, type Rec
 import { redact } from './rehearsal/runner.js';
 import { runShadowDryRun, type ShadowDryRunResult } from './shadow.js';
 import { decideUpdateAction, isWithinUpdateWindow } from './watchers.js';
+import { NO_NETWORK } from './why.js';
 
 export interface UpdateExecutionResult {
   ok: boolean;
@@ -1305,7 +1306,7 @@ export class StackUpdater {
         continue;
       }
       if (c.state !== 'running') return { healthy: false, reason: `${c.name} state is ${c.state} (exit ${c.exitCode ?? '?'})` };
-      if (c.health === 'unhealthy') return { healthy: false, reason: `${c.name} Docker health is unhealthy` };
+      if (c.health === 'unhealthy') return { healthy: false, reason: c.diagnosis?.startsWith(NO_NETWORK) ? `${c.name}: ${c.diagnosis}` : `${c.name} Docker health is unhealthy` };
       if (c.health === 'starting') starting ??= c.name;
       anyRunning = true;
     }

@@ -89,9 +89,10 @@ export function DocsView() {
           <CardContent className="space-y-2 text-xs text-muted-foreground">
             <p>Sandboxed agents never get <code>docker.sock</code> or host files. They only call Quietus's API, capped by this level (and you can edit every level in <strong>Agents & API</strong>):</p>
             <p><strong className="text-foreground">L0 Read-Only:</strong> Can only read logs, compose files, and runbooks; cannot change anything.</p>
-            <p><strong className="text-foreground">L1 Safe Ops:</strong> Can restart, pull, back up, restore, and check health. Good default for routine fixes.</p>
-            <p><strong className="text-foreground">L2 Stack Ops:</strong> Can also edit <code>docker-compose.yml</code>/<code>.env</code> (saving a <code>.bak</code> first), run compose up/down, and run allowlisted app commands (like Nextcloud <code>occ upgrade</code>). Needed for major upgrades.</p>
+            <p><strong className="text-foreground">L1 Safe Ops:</strong> Can restart, back up, restore, and check health. Good default for routine fixes.</p>
+            <p><strong className="text-foreground">L2 Stack Ops:</strong> Can also install the waiting update (backup first, rolled back if it fails), edit <code>docker-compose.yml</code>/<code>.env</code> (saving a <code>.bak</code> first), run compose up, and run allowlisted app commands (like Nextcloud <code>occ upgrade</code>). Needed for major upgrades.</p>
             <p><strong className="text-foreground">L3 Custom:</strong> Adds your own custom command templates allowlisted in Agents & API.</p>
+            <p>Stop, recreate, pull and remove are off at every level until you tick them there.</p>
           </CardContent>
         </Card>
 

@@ -1281,10 +1281,11 @@ describe('C01-ui P2: every compose up of a stack runs under its stack lock', () 
     const callers = Object.fromEntries(files.map((f) => [f, [...code(f).matchAll(CALL)].length]).filter(([, n]) => n).sort());
     assert.deepEqual(callers, {
       // withStackLock('agent-<action>') held by the route; composeUp goes on under it.
-      'agent-api.ts': 1,
-      // UI: lifecycle up (compose-up), up/clean-orphans (compose-<op>) and file save recreate (file-save, R23) hold it;
+      // 0.2.1: up, recreate and clean-orphans, all through that one route.
+      'agent-api.ts': 3,
+      // UI: lifecycle up (compose-up), up/recreate/clean-orphans (compose-<op>) and file save recreate (file-save, R23) hold it;
       // bulk label apply holds label-apply (R23) for its edit and recreate; stack deploy takes it inside composeUp (busy: 409).
-      'app.ts': 6,
+      'app.ts': 7,
       // Operator API: deploy, up, clean-orphans take it inside composeUp (busy: 409).
       'operator-api.ts': 3,
       // The update, its rollback ups: under scheduled-update / update / auto-update, held through restore and record.

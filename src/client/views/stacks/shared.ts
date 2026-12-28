@@ -125,6 +125,7 @@ export async function confirmAgentLevel(stack: StackRecord, level: ApiAccessTier
 /** X05: what the pressed lifecycle button reads while its operation runs. */
 export const LIFECYCLE_BUSY = {
   up: 'Starting…',
+  recreate: 'Recreating…',
   stop: 'Stopping…',
   down: 'Removing…',
   restart: 'Restarting…',

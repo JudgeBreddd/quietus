@@ -19,30 +19,22 @@ const ACTION_WORDS: Record<string, string> = {
   'health.check': 'Read health status',
   'health.probe': 'Send an HTTP probe to a service',
   'stack.restart': 'Restart containers',
+  'stack.start': 'Start a container',
+  'stack.stop': 'Stop a container or the whole stack',
+  'stack.update': 'Install the waiting update (backup first, rolled back if it fails)',
   'stack.backup': 'Take a backup',
   'stack.restore': 'Restore from a backup',
   'compose.edit': 'Edit compose and .env files (a .bak is kept)',
   'compose.up': 'Start a stack (compose up)',
+  'compose.recreate': 'Make new containers even if nothing changed',
+  'compose.pull': 'Download the images the compose file names',
+  'compose.clean-orphans': 'Remove containers no longer in the compose file',
+  'stack.remove': 'Remove the containers (volumes and files are kept)',
   'container.exec': 'Run an allowlisted command inside a container',
   'custom.exec': 'Run a custom command template',
 };
 
-const ALL_ACTIONS = [
-  'context.overview',
-  'context.stack',
-  'context.logs',
-  'context.compose',
-  'context.runbook',
-  'health.check',
-  'health.probe',
-  'stack.restart',
-  'stack.backup',
-  'stack.restore',
-  'compose.edit',
-  'compose.up',
-  'container.exec',
-  'custom.exec',
-];
+const ALL_ACTIONS = Object.keys(ACTION_WORDS);
 
 export function AgentsView(props: { settings: QuietusSettings; onSave: (patch: Partial<QuietusSettings>) => Promise<void> }) {
   const { settings } = props;

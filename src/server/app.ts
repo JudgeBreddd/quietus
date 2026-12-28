@@ -58,6 +58,12 @@ import { checkContainerFloating, type FloatingCheck, imageFloats, type ImageRef,
 import { databaseHold } from './database-guard.js';
 import { containerDbKind } from './rehearsal/mounts.js';
 import { decideUpdateAction, detectInstalledWatchers, fetchReleaseNotesPreview, fetchWudUpdates, isWithinUpdateWindow, type NormalizedWatcherEvent, parseWatcherPayload } from './watchers.js';
+import { redactSecrets } from '../shared/redact.js';
+import { stackRedactor } from './known-secrets.js';
+import { whyOf } from './why.js';
+
+/** Characters of a command's output shown to the owner; the end is kept. */
+const EXEC_OUTPUT_MAX = 100_000;
 
 
 export interface AppDeps {
@@ -891,7 +897,7 @@ export function createApp(deps: AppDeps) {
     const stack = db.getStack(name);
     if (!stack) return c.json({ error: 'stack-not-found' }, 404);
     const isSelf = stack.name === 'quietus' || stack.containers.some((ct) => ct.name === 'quietus');
-    if (isSelf && (op === 'down' || op === 'stop')) {
+    if (isSelf && (op === 'down' || op === 'stop' || op === 'recreate')) {
       return c.json({ error: `Self-protection: cannot run Compose ${op} on Quietus itself.` }, 400);
     }
     const lifecycleAction = LIFECYCLE_ACTION[op];
@@ -902,7 +908,7 @@ export function createApp(deps: AppDeps) {
     const composePath = resolveStackComposePath(cfg.stacksDir, stack.name, stack.composeFile, stack.composeOverride);
     if (!composePath) return c.json({ error: 'Compose file not found in /stacks for this stack' }, 404);
     // r01b: Up and Clean orphans (both start the stack) may carry the operator's answer to a foreign-volumes refusal.
-    const starts = op === 'up' || op === 'clean-orphans';
+    const starts = op === 'up' || op === 'recreate' || op === 'clean-orphans';
     const body = starts ? ((await c.req.json().catch(() => ({}))) as { confirmVolumes?: unknown }) : {};
     const confirmVolumes = Array.isArray(body.confirmVolumes) ? body.confirmVolumes.filter((v): v is string => typeof v === 'string' && v !== '') : [];
     const target: ComposeTarget = { ...stackComposeTarget(cfg.stacksDir, stack, composePath), ...(confirmVolumes.length ? { confirmVolumes } : {}) };
@@ -910,7 +916,7 @@ export function createApp(deps: AppDeps) {
     try {
       const output = await locks.withStackLock(name, `compose-${op}`, async () => {
         if (starts) {
-          const out = op === 'up' ? await docker.composeUp(target) : await docker.composeCleanOrphans(target);
+          const out = op === 'clean-orphans' ? await docker.composeCleanOrphans(target) : op === 'recreate' ? await docker.composeUp(target, undefined, { recreate: true }) : await docker.composeUp(target);
           // Only the names a refusal listed and the answer matched (never other names sent with the request).
           db.confirmForeignVolumes(name, target.acceptedVolumes ?? []);
           return out;
@@ -942,6 +948,52 @@ export function createApp(deps: AppDeps) {
       if (err instanceof Error && err.message === 'unknown-lifecycle-op') return c.json({ error: 'unknown-lifecycle-op' }, 400);
       if (err instanceof ForeignVolumesRefusedError) return c.json({ error: err.message, code: err.code, volumes: err.volumes }, 409);
       if (err instanceof ComposeNotStartedError) return c.json({ error: err.message }, 409);
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    }
+  });
+
+  // Why it is broken: each container's networks and host ports, read from Docker now, and who holds a port it wants.
+  uiApi.get('/stacks/:name/why', async (c) => {
+    const stack = db.getStack(c.req.param('name'));
+    if (!stack) return c.json({ error: 'stack-not-found' }, 404);
+    try {
+      const all = await docker.listContainers();
+      const mine = all.filter((ct) => ct.stackName === stack.name);
+      return c.json({ containers: await Promise.all(mine.map(async (ct) => whyOf(ct, await docker.inspectContainer(ct.id), all))) });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+    }
+  });
+
+  // The owner's own command in a container (the agent has its allowlist). Registered before /:op, which would take it.
+  uiApi.post('/stacks/:name/containers/:containerName/exec', async (c) => {
+    const stack = db.getStack(c.req.param('name'));
+    if (!stack) return c.json({ error: 'stack-not-found' }, 404);
+    const ct = stack.containers.find((x) => x.name === c.req.param('containerName'));
+    if (!ct) return c.json({ error: 'container-not-found' }, 404);
+    const parsed = z.object({ command: z.string().trim().min(1).max(4000) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: 'Type a command first (4000 characters at most).' }, 400);
+    const no = await adminGuard(c, stack, 'exec');
+    if (no) return no;
+    const { command } = parsed.data;
+    const tail = (text: string) => (text.length > EXEC_OUTPUT_MAX ? `[first part left out]\n${text.slice(-EXEC_OUTPUT_MAX)}` : text);
+    try {
+      const res = await locks.withStackLock(stack.name, 'container-exec', async () => {
+        try {
+          return { exitCode: 0, ...(await docker.execInContainer(ct.name, ['sh', '-c', command])) };
+        } catch (err) {
+          const e = err as { code?: unknown; killed?: boolean; stdout?: string; stderr?: string };
+          // Docker or the command said no: its own exit code and words are the answer, not a failure of Quietus.
+          if (typeof e.code === 'number') return { exitCode: e.code, stdout: e.stdout ?? '', stderr: e.stderr ?? '' };
+          if (e.killed) return { exitCode: null, stdout: e.stdout ?? '', stderr: `${e.stderr ?? ''}\nNo answer after 2 minutes, so Quietus stopped waiting. The command may still be running in ${ct.name}.`.trim() };
+          throw err;
+        }
+      });
+      const known = await stackRedactor({ db, docker, stacksDir: cfg.stacksDir }, stack.name);
+      db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'user', provider: null, outcome: 'info', summary: `Ran a command in ${ct.name} (exit ${res.exitCode ?? 'unknown'})`, details: redactSecrets(known(command)).slice(0, 500) });
+      return c.json({ exitCode: res.exitCode, stdout: tail(res.stdout), stderr: tail(res.stderr) });
+    } catch (err) {
+      if (err instanceof OperationConflictError) return c.json({ error: err.message }, 409);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
     }
   });

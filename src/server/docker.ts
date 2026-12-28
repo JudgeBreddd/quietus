@@ -29,6 +29,7 @@ import type { OperationLockManager } from './locks.js';
 import { HELPER_OWNER_LABEL, helperOwnerLabel } from './sandbox.js';
 import { type GuardNote, isProtected, protectedComparePaths, protectedResourceRefusal } from './guard.js';
 import { isConfigLabel } from './label-config.js';
+import { type NetworkView, noNetworkDiagnosis } from './why.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -485,6 +486,9 @@ export class DockerClient {
             (item.State === 'running' ? 'running' : item.State === 'exited' && exitCode === 0 ? 'completed' : 'none');
         startedAt = inspect.State?.StartedAt ?? null;
 
+        const noNetwork = item.State === 'running' ? noNetworkDiagnosis(inspect) : null;
+        if (noNetwork) health = 'unhealthy';
+
         // Build plain-English diagnosis for unhealthy, crashed, OOMKilled, or stuck containers
         const stateErr = inspect.State?.Error?.trim() || '';
         const oom = Boolean(inspect.State?.OOMKilled);
@@ -496,6 +500,8 @@ export class DockerClient {
           diagnosis = `Killed by Out-Of-Memory (OOMKilled, exit ${exitCode ?? '?'})`;
         } else if (stateErr) {
           diagnosis = `${item.State}${exitCode !== null ? ` (exit ${exitCode})` : ''}: ${stateErr}`;
+        } else if (noNetwork) {
+          diagnosis = noNetwork;
         } else if (health === 'unhealthy' && lastHealth?.Output?.trim()) {
           diagnosis = `Healthcheck failed (exit ${lastHealth.ExitCode ?? '?'}): ${lastHealth.Output.trim().slice(0, 300)}`;
         } else if (item.State === 'created') {
@@ -598,7 +604,7 @@ export class DockerClient {
     };
     Config?: { Image?: string; Env?: string[]; Cmd?: string[] | null; Labels?: Record<string, string>; Hostname?: string };
     Mounts?: Array<{ Type?: string; Name?: string; Source?: string; Destination?: string; RW?: boolean }>;
-  }> {
+  } & NetworkView> {
     return this.request('GET', `/containers/${encodeURIComponent(idOrName)}/json`);
   }
 
@@ -1160,12 +1166,13 @@ export class DockerClient {
     }
   }
 
-  async composeUp(target: ComposeTarget, service?: string): Promise<string> {
+  /** `recreate`: new containers even when nothing in the compose file changed (a lost network, a stuck container). */
+  async composeUp(target: ComposeTarget, service?: string, opts: { recreate?: boolean } = {}): Promise<string> {
     return upUnderStackLock(this.stackLocks, target.stackName, async () => {
       this.refuseIfHeld(target.stackName);
       await this.preflight(target, 'start', async () => this.upGate?.(target, service));
       const unchecked = await this.startChecks(target, service);
-      return DockerClient.notChecked(unchecked) + (await this.compose(target, ['up', '-d', '--remove-orphans', ...(service ? ['--no-deps', service] : [])], 180_000));
+      return DockerClient.notChecked(unchecked) + (await this.compose(target, ['up', '-d', '--remove-orphans', ...(opts.recreate ? ['--force-recreate'] : []), ...(service ? ['--no-deps', service] : [])], 180_000));
     });
   }
 

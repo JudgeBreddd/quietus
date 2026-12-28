@@ -29,6 +29,7 @@ const ACTIONS: ReadonlyArray<[method: string, path: RegExp, text: string | null]
   ['POST', /^\/stacks\/[^/]+\/update$/, 'Asked for an update'],
   ['POST', /^\/stacks\/[^/]+\/hold\/clear$/, 'Asked to clear a hold; there was none'],
   ['POST', /^\/stacks\/[^/]+\/lifecycle\/[^/]+$/, 'Ran a compose command'],
+  ['POST', /^\/stacks\/[^/]+\/containers\/[^/]+\/exec$/, 'Ran a command in a container'],
   ['POST', /^\/stacks\/[^/]+\/containers\/[^/]+\/[^/]+$/, 'Ran a container command'],
   ['POST', /^\/stacks\/[^/]+\/purge$/, 'Purged the stack'],
   ['POST', /^\/stacks\/[^/]+\/file\/restore$/, 'Restored a file'],
