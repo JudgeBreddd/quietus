@@ -1375,7 +1375,7 @@ for (const w of WIDTHS) {
     it('0.2.2: Brief me on an update shows it is reading, then the answer, and Settings has the switch', async () => {
       const { page, context, errors } = await openPage(browser, s, w);
       const chain = s.db.getSettings().providerChain;
-      const claude = { id: 'claude', provider: 'claude', enabled: true, model: 'm', authMode: 'oauth-mount', authPathOrEnv: null, sandboxImage: 'x' } as unknown as (typeof chain)[number];
+      const claude: (typeof chain)[number] = { id: 'claude', provider: 'claude', enabled: true, model: 'm', effort: 'medium', authMode: 'oauth-mount', authPathOrEnv: '', sandboxImage: 'x' };
       s.db.updateSettings({ providerChain: [claude] });
       try {
         await page.goto(s.url);

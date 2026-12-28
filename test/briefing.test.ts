@@ -8,7 +8,7 @@ import { protectedRig } from './helpers/protected-rig.js';
 
 const rel = (tag: string, body = `notes of ${tag}`) => ({ tag, body });
 const say = (o: object) => `I read it.\nBRIEFING: ${JSON.stringify(o)}\n`;
-const stub = (provider: ProviderEntry['provider']): ProviderEntry => ({ id: provider, provider, enabled: true, model: 'm', authMode: 'oauth-mount', authPathOrEnv: null, sandboxImage: 'x' }) as unknown as ProviderEntry;
+const stub = (provider: ProviderEntry['provider']): ProviderEntry => ({ id: provider, provider, enabled: true, model: 'm', effort: 'medium', authMode: 'oauth-mount', authPathOrEnv: '', sandboxImage: 'x' });
 const pending = (over: Partial<PendingUpdate> = {}): PendingUpdate => ({ serviceName: 'web', containerName: 'vault-web', currentTag: '1.25.0', newTag: '2.0.0', semverDiff: 'major', watcher: 'wud', detectedAt: new Date().toISOString(), ...over });
 
 type Asked = Parameters<SandboxRunner>[0];

@@ -54,7 +54,7 @@ describe('an update that needs a manual move (0.2.2)', () => {
     db.upsertDiscoveredContainers([makeContainer({ name: 'w', stackName: 'app', serviceName: 'web', image: 'a:1.0', currentTag: '1.0' })]);
     const docker = new FakeDocker({});
     const u = new StackUpdater(db, docker, new BackupManager(db, docker, path.join(dir, 'b')), path.join(dir, 's'));
-    const set = (u as unknown as { setFailedUpdate(s: string, t: { serviceName: string; tag: string }, m: string | null): void }).setFailedUpdate.bind(u);
+    const set = u['setFailedUpdate'].bind(u);
     const stands = (tag: string) => manualMoveFor(db.getStack('app')!, 'web', tag)?.tag;
     u.noteManualMove('app', { serviceName: 'web', tag: '2.1.10' }, 'All fine, nothing to say.');
     assert.equal(stands('2.1.10'), undefined);

@@ -57,10 +57,16 @@ const cut = (s: string, max: number): string => (bytes(s) <= max ? s : `${Buffer
 
 const MATTERS = /break|migrat|remov|deprecat|upgrad|requir|manual|incompat|schema|secur|CVE|renam|no longer|must|before|drop|rebuild|reindex|minimum|warning|important/i;
 
+/** Without the HTML comments; one that never ends stays, so it cannot hide the notes after it. */
+const withoutComments = (s: string): string =>
+  s
+    .split('<!--')
+    .map((part, i) => (i === 0 ? part : part.includes('-->') ? part.slice(part.indexOf('-->') + 3) : `<!--${part}`))
+    .join('');
+
 /** One release's notes in at most `max` bytes: when they do not fit, the lines about what an update can break come first. */
 export function fitNotes(body: string, max: number): string {
-  const clean = body
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const clean = withoutComments(body)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/ by @[\w[\]-]+ in https:\/\/\S+/g, '')
     .replace(/\r/g, '')

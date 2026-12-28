@@ -34,7 +34,7 @@ const executablePath = cachedChromium();
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
 console.log(`browser: ${executablePath ?? chromium.executablePath()}`);
 try {
-  // NOTE=1 (C03, check-floating.sh): the floating note on STACK's container row (a floating tag) with the exact text,
+  // NOTE=1 (C03, check-floating.sh): the floating note on STACK's container row (a floating tag) with the exact text and its button,
   // inside its row and the viewport; none on PIN's row (a version tag). Both stacks' detail saved at 1440 and 390
   // (NOTE_TAG, optional, goes into the file name: c03-ui-note<NOTE_TAG>-<stack>-<width>.png).
   if (process.env.NOTE) {
@@ -55,7 +55,7 @@ try {
           await note.first().scrollIntoViewIfNeeded();
           check((await note.count()) === 1, `${w} ${name}: one floating note`, `count ${await note.count()}`);
           check(await note.first().isVisible(), `${w} ${name}: the note is visible`);
-          check((await note.first().innerText()).trim() === NOTE, `${w} ${name}: the note text is exact`, (await note.first().innerText()).trim());
+          check((await note.first().innerText()).trim() === `${NOTE}\nSwitch to a version tag`, `${w} ${name}: the note text is exact`, (await note.first().innerText()).trim());
           const row = await note.first().evaluate((el) => {
             const r = el.parentElement?.getBoundingClientRect();
             return r ? { left: r.left, right: r.right } : null;
