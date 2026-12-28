@@ -61,12 +61,16 @@ const TABLE: Record<string, Row> = {
   'POST /api/stacks/:name/lifecycle/:op': {
     cases: [
       admin('POST', '/api/stacks/vault/lifecycle/up', 'name'),
+      admin('POST', '/api/stacks/vault/lifecycle/recreate', 'name'),
       admin('POST', '/api/stacks/vault/lifecycle/stop', 'name'),
       admin('POST', '/api/stacks/vault/lifecycle/down', 'name'),
       admin('POST', '/api/stacks/vault/lifecycle/clean-orphans', 'name'),
       admin('POST', '/api/stacks/vault/lifecycle/restart', 'allowed'),
       admin('POST', '/api/stacks/vault/lifecycle/pull', 'allowed'),
     ],
+  },
+  'POST /api/stacks/:name/containers/:containerName/exec': {
+    cases: [admin('POST', '/api/stacks/vault/containers/vault-web/exec', 'forbidden', { command: 'id' })],
   },
   'POST /api/stacks/:name/containers/:containerName/:op': {
     cases: [

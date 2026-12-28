@@ -1,9 +1,11 @@
 import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import { heldMessage } from '../shared/failed-update.js';
+import { redactSecrets } from '../shared/redact.js';
 import type { BackupManager } from './backups.js';
-import { ComposeNotStartedError, stackComposeTarget } from './compose-args.js';
+import { ComposeNotStartedError, type ComposeTarget, stackComposeTarget } from './compose-args.js';
 import { discardComposeEdit, editServiceImageTagChecked, ImageTagNotEditableError, readComposeFile, resolveStackComposePath } from './compose.js';
+import { databaseHold } from './database-guard.js';
 import { pendingFor, type QuietusDB } from './db.js';
 import type { DockerApi } from './docker.js';
 import { redactJsonResponses, stackRedactor } from './known-secrets.js';
@@ -255,11 +257,31 @@ export function createAgentApiRouter(deps: {
     'stack.restore': 'restore',
     'compose.edit': 'file-write',
     'compose.up': 'compose-up',
+    'stack.update': 'update',
+    'stack.start': 'compose-up',
+    'stack.stop': 'stop',
+    'stack.remove': 'down',
+    'compose.pull': 'compose-up',
+    'compose.recreate': 'compose-up',
+    'compose.clean-orphans': 'down',
     'context.overview': 'read',
     'context.stack': 'read',
     'context.logs': 'read',
     'context.compose': 'read',
     'context.runbook': 'read',
+  };
+
+  /** Actions that start something: refused on a held stack and, unless the owner asked for the job, on what the owner stopped. */
+  const STARTS = new Set(['compose.up', 'stack.restart', 'stack.update', 'stack.start', 'compose.recreate', 'compose.clean-orphans']);
+  /** These would take Quietus itself away in the middle of the work. */
+  const NOT_ON_SELF = new Set(['stack.stop', 'stack.remove', 'compose.recreate', 'stack.update']);
+  /** The compose commands an agent may be given, by action. */
+  const COMPOSE_OPS: Record<string, (target: ComposeTarget, service?: string) => Promise<string>> = {
+    'compose.up': (t, s) => deps.docker.composeUp(t, s),
+    'compose.recreate': (t, s) => deps.docker.composeUp(t, s, { recreate: true }),
+    'compose.pull': (t) => deps.docker.composePull(t),
+    'compose.clean-orphans': (t) => deps.docker.composeCleanOrphans(t),
+    'stack.remove': (t) => deps.docker.composeDown(t),
   };
 
   // Tier-enforced action endpoint (L0–L3)
@@ -280,12 +302,15 @@ export function createAgentApiRouter(deps: {
     }
     const guarded = enforceGuard(deps.db, stack, AGENT_GUARD[action] ?? 'exec', 'agent');
     if (guarded) return c.json(guarded.body, guarded.status);
+    if (NOT_ON_SELF.has(action) && (stack.name === 'quietus' || stack.containers.some((ct) => ct.name === 'quietus'))) {
+      return c.json({ error: 'self-protection', message: `Quietus runs in this stack, so an agent cannot run ${action} on it.` }, 409);
+    }
 
     // The same per-stack lock the UI routes take, so an agent action never runs beside an update or restore (R06).
     const run = async () => {
       // R05: a stack held after a failed rollback is not started by an agent; an operator clears the hold first.
       const hold = deps.db.getStack(stack.name)?.hold;
-      if (hold && (action === 'compose.up' || action === 'stack.restart')) {
+      if (hold && STARTS.has(action)) {
         return c.json({ error: 'stack-on-hold', message: heldMessage(stack.name, hold) }, 409);
       }
       // R11: an agent never starts a container the owner stopped (a whole-stack up, that service's up, its restart),
@@ -293,12 +318,16 @@ export function createAgentApiRouter(deps: {
       const marks = deps.db.getStack(stack.name)?.operatorStopped;
       const job = deps.db.listActiveQueueForStack(stack.name).find((q) => q.id === c.get('agentQueueId'));
       const ownersJob = job?.kind === 'manual-task' || job?.actor === 'admin';
+      const jobService = typeof job?.payload?.serviceName === 'string' ? job.payload.serviceName : undefined;
+      const waiting = deps.db.getStack(stack.name)?.pendingUpdates ?? [];
+      const service = params.service ? String(params.service) : action === 'stack.update' ? (jobService ?? (waiting.length === 1 ? waiting[0]!.serviceName : undefined)) : undefined;
       const startsMarked =
         marks &&
         !ownersJob &&
-        (action === 'compose.up'
-          ? !params.service || stack.containers.some((ct) => ct.serviceName === String(params.service) && marks[ct.name])
-          : action === 'stack.restart' && !!marks[String(params.container ?? stack.containers[0]?.name ?? '')]);
+        STARTS.has(action) &&
+        (action === 'stack.restart' || action === 'stack.start'
+          ? !!marks[String(params.container ?? stack.containers[0]?.name ?? '')]
+          : !service || action === 'compose.clean-orphans' || stack.containers.some((ct) => ct.serviceName === service && marks[ct.name]));
       if (startsMarked) {
         return c.json({ error: 'stopped-by-owner', message: `The owner stopped ${Object.keys(marks).join(', ')}; Quietus does not start it. Work on the other services by name.` }, 409);
       }
@@ -314,6 +343,36 @@ export function createAgentApiRouter(deps: {
         }
         await deps.docker.restartContainer(target);
         return c.json({ ok: true, restarted: target });
+      }
+
+      if (action === 'stack.start' || (action === 'stack.stop' && params.container)) {
+        const target = String(params.container ?? stack.containers[0]?.name ?? '');
+        if (!target || !stack.containers.some((ct) => ct.name === target)) return c.json({ error: 'container-not-in-stack' }, 400);
+        // Not marked as the owner's stop: one the agent leaves stopped is still watched.
+        await deps.docker.containerLifecycle(target, action === 'stack.start' ? 'start' : 'stop');
+        return c.json({ ok: true, container: target });
+      }
+
+      if (action === 'stack.update') {
+        const pending = service ? pendingFor(deps.db.getStack(stack.name), service) : null;
+        if (!pending) {
+          return c.json({ error: 'no-pending-update', message: service ? `No update is waiting for ${service}.` : 'Name the service in params.service.', waiting: waiting.map((p) => ({ service: p.serviceName, newTag: p.newTag })) }, 409);
+        }
+        if (params.newTag && params.newTag !== pending.newTag) return c.json({ error: 'only-the-pending-tag', message: `Only the waiting update to ${pending.newTag} can be installed this way.` }, 409);
+        // U04: a new major of a database cannot read the old one's files, so it is not a plain update for anyone.
+        const dbHold = databaseHold(stack, pending);
+        if (dbHold === 'major' || (dbHold && !ownersJob)) {
+          return c.json({ error: 'database-major', message: `${pending.currentTag} to ${pending.newTag} can move a database to a new major version, which cannot read the old files. It needs an export and import: escalate with the steps.` }, 409);
+        }
+        // As the owner's click: the service's stop marks go first (the health wait skips marked ones), back when nothing ran.
+        const unmark = Object.keys(marks ?? {}).filter((n) => stack.containers.some((ct) => ct.name === n && ct.serviceName === pending.serviceName));
+        deps.db.clearOperatorStopped(stack.name, unmark);
+        const res = await deps.updater.executeUpdate(stack, pending.serviceName, pending.newTag, pending.digest);
+        if (res.held || res.needsApproval) for (const n of unmark) deps.db.markOperatorStopped(stack.name, [n], marks?.[n]);
+        deps.events.broadcast('state', { at: Date.now() });
+        if (res.held || res.needsApproval) return c.json({ error: 'update-held', message: res.message }, 409);
+        if (!res.ok) return c.json({ error: 'update-failed', message: res.message, rolledBack: res.rolledBack }, 409);
+        return c.json({ ok: true, message: res.message, backupId: res.backupId });
       }
 
       if (action === 'stack.backup') {
@@ -354,12 +413,14 @@ export function createAgentApiRouter(deps: {
         }
       }
 
-      if (action === 'compose.up') {
+      const composeOp = action === 'stack.stop' ? (t: ComposeTarget) => deps.docker.composeStop(t) : COMPOSE_OPS[action];
+      if (composeOp) {
         const composePath = resolveStackComposePath(deps.stacksDir, stack.name, stack.composeFile, stack.composeOverride);
         if (!composePath) return c.json({ error: 'compose-not-found' }, 404);
         // r01b: never a confirmation from an agent; a refusal (e.g. another project's volume) comes back as its text.
         try {
-          const out = await deps.docker.composeUp(stackComposeTarget(deps.stacksDir, stack, composePath), params.service ? String(params.service) : undefined);
+          const out = await composeOp(stackComposeTarget(deps.stacksDir, stack, composePath), service);
+          deps.events.broadcast('state', { at: Date.now() });
           return c.json({ ok: true, output: out });
         } catch (err) {
           if (err instanceof ComposeNotStartedError) return c.json({ error: err.message }, 409);
@@ -402,7 +463,8 @@ export function createAgentApiRouter(deps: {
       return res;
     } catch (err) {
       if (err instanceof OperationConflictError) return c.json({ error: err.message }, 409);
-      throw err;
+      // Docker's own words are what an agent needs to fix it; the router masks the stack's secrets in every answer.
+      return c.json({ error: 'action-failed', message: redactSecrets(deps.worker.scrubRunText(err instanceof Error ? err.message : String(err))).slice(0, 4000) }, 500);
     }
   });
 

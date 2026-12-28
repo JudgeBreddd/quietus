@@ -15,6 +15,7 @@ import type {
   QuietusSettings,
   StackImageInfo,
   StackRecord,
+  ContainerWhy,
 } from '@shared/types';
 import type { RecipeView, RehearsalRowView } from './rehearsal';
 
@@ -199,7 +200,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
-  lifecycleOp: (name: string, op: 'up' | 'stop' | 'down' | 'restart' | 'pull' | 'clean-orphans', confirmVolumes?: string[]) =>
+  lifecycleOp: (name: string, op: 'up' | 'recreate' | 'stop' | 'down' | 'restart' | 'pull' | 'clean-orphans', confirmVolumes?: string[]) =>
     apiFetch<{ ok: boolean; op: string; output: string }>(`/api/stacks/${encodeURIComponent(name)}/lifecycle/${op}`, {
       method: 'POST',
       ...(confirmVolumes ? { body: JSON.stringify({ confirmVolumes }) } : {}),
@@ -213,6 +214,12 @@ export const api = {
     apiFetch<{ ok: boolean; output: string }>(
       `/api/stacks/${encodeURIComponent(stackName)}/containers/${encodeURIComponent(containerName)}/${op}`,
       { method: 'POST' },
+    ),
+  stackWhy: (name: string) => apiFetch<{ containers: ContainerWhy[] }>(`/api/stacks/${encodeURIComponent(name)}/why`),
+  containerExec: (stackName: string, containerName: string, command: string) =>
+    apiFetch<{ exitCode: number | null; stdout: string; stderr: string }>(
+      `/api/stacks/${encodeURIComponent(stackName)}/containers/${encodeURIComponent(containerName)}/exec`,
+      { method: 'POST', body: JSON.stringify({ command }) },
     ),
   hostImages: () => apiFetch<{ images: HostImageInfo[] }>('/api/images'),
   pinHostImage: (ref: string, pinned: boolean) =>

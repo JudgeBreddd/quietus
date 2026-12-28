@@ -314,10 +314,75 @@ for (const w of WIDTHS) {
         const routine = sheet.getByRole('group', { name: 'Routine actions' });
         const names = async (g: typeof danger) => (await g.getByRole('button').allInnerTexts()).map((t) => t.trim());
         assert.deepEqual(await names(danger), ['Stop', 'Compose Down', 'Purge...']);
-        assert.deepEqual(await names(routine), ['Up / Recreate', 'Restart', 'Pull', 'Clean Orphans']);
+        assert.deepEqual(await names(routine), ['Up / Recreate', 'Force Recreate', 'Restart', 'Pull', 'Clean Orphans']);
         assert.equal(await sidewaysOverflow(page), 0);
       } finally {
         await context.close();
+      }
+    });
+
+    it('0.2.1: the owner repairs a stack from its page: networks and ports, a command, a forced recreate; a protected stack takes no command', async () => {
+      const ran: string[][] = [];
+      const ups: unknown[] = [];
+      const own = await startServer({
+        docker: {
+          inspectContainer: (async () => ({
+            HostConfig: { NetworkMode: 'media_default', PortBindings: { '3000/tcp': [{ HostPort: '3010' }], '8080/tcp': [{ HostPort: '8080' }] } },
+            NetworkSettings: { Networks: { media_default: {} }, Ports: { '3000/tcp': [{ HostPort: '3010' }] } },
+          })) as never,
+          execInContainer: async (_name: string, argv: string[]) => {
+            ran.push(argv);
+            return { stdout: 'total 4\ndrwxr-xr-x 2 root root 4096 settings.json', stderr: '' };
+          },
+          composeUp: async (...a: unknown[]) => (ups.push(a[2]), 'recreated'),
+        },
+      });
+      const { page, context } = await openPage(browser, own, w);
+      try {
+        await page.goto(own.url);
+        await openStack(page, 'stack-16');
+        const tools = page.getByRole('region', { name: 'Repair tools' });
+        await tools.getByRole('button', { name: 'Check now' }).click();
+        const why = tools.getByTestId('why-result');
+        await why.getByText('Network: media_default').waitFor();
+        assert.ok(await why.getByText('Port 3010 is open (to 3000/tcp inside).').isVisible());
+        assert.ok(await why.getByText('Port 8080 is not open (to 8080/tcp inside).').isVisible());
+        await tools.getByLabel('Command').fill('ls -la /config');
+        await tools.getByRole('button', { name: 'Run', exact: true }).click();
+        await tools.getByTestId('exec-result').getByText('Done in stack-16.').waitFor();
+        assert.deepEqual(ran, [['sh', '-c', 'ls -la /config']]);
+        await tools.scrollIntoViewIfNeeded();
+        assert.equal(await sidewaysOverflow(page), 0);
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('repair-tools', v)), []);
+        await shot(page, 'v021-repair-tools', w);
+
+        await page.getByRole('button', { name: 'Force Recreate' }).click();
+        const ask = page.getByRole('alertdialog').or(page.getByRole('dialog', { name: 'Force recreate stack-16?' }));
+        await ask.first().waitFor();
+        await shot(page, 'v021-recreate-confirm', w);
+        assert.deepEqual(ups, [], 'nothing runs before the answer');
+        await ask.first().getByRole('button', { name: 'Force Recreate' }).click();
+        await page.getByText('Completed compose recreate on stack-16.').first().waitFor();
+        assert.deepEqual(ups, [{ recreate: true }]);
+
+        own.db.updateStack('stack-18', { tags: ['protected'] }, { guardChecked: true });
+        await page.goto(own.url);
+        await openStack(page, 'stack-18');
+        await tools.getByText('This stack is protected, so nobody can run commands in it.').waitFor();
+        assert.equal(await tools.getByLabel('Command').isDisabled(), true);
+        await tools.scrollIntoViewIfNeeded();
+        await shot(page, 'v021-protected', w);
+
+        await page.goto(own.url);
+        await page.getByRole('button', { name: /^Agents/ }).first().click();
+        const updateBox = page.getByText('Install the waiting update (backup first, rolled back if it fails)').first();
+        await updateBox.scrollIntoViewIfNeeded({ timeout: 5000 });
+        assert.ok(await updateBox.isVisible());
+        await shot(page, 'v021-agents', w);
+        assert.equal(await sidewaysOverflow(page), 0);
+      } finally {
+        await context.close();
+        await own.close();
       }
     });
 

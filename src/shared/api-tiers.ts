@@ -22,11 +22,11 @@ export const DEFAULT_API_TIERS: ApiTierPolicy[] = [
   {
     tier: 'L2',
     label: 'L2 Stack Ops',
-    description: 'L1 plus comment-preserving compose/.env edits (with .bak), compose up, and allowlisted container exec.',
+    description: 'L1 plus the pending update (backup first, rollback on failure), comment-preserving compose/.env edits (with .bak), compose up, and allowlisted container exec.',
     allowedActions: [
       'context.overview', 'context.stack', 'context.logs', 'context.compose', 'context.runbook', 'health.check',
       'stack.restart', 'stack.backup', 'stack.restore', 'health.probe',
-      'compose.edit', 'compose.up', 'container.exec',
+      'stack.update', 'compose.edit', 'compose.up', 'container.exec',
     ],
     allowlistedCommands: ['occ upgrade', 'occ maintenance:mode --off', 'occ db:add-missing-indices'],
   },
@@ -37,8 +37,20 @@ export const DEFAULT_API_TIERS: ApiTierPolicy[] = [
     allowedActions: [
       'context.overview', 'context.stack', 'context.logs', 'context.compose', 'context.runbook', 'health.check',
       'stack.restart', 'stack.backup', 'stack.restore', 'health.probe',
-      'compose.edit', 'compose.up', 'container.exec', 'custom.exec',
+      'stack.update', 'compose.edit', 'compose.up', 'container.exec', 'custom.exec',
     ],
     allowlistedCommands: ['occ upgrade', 'occ maintenance:mode --off'],
   },
 ];
+
+/** Names older versions offered and nothing ever carried out. Never reuse one: a saved level may still hold it. */
+const DEAD_ACTIONS = new Set(['stack.pull', 'stack.bluegreen', 'compose.down']);
+
+/** Saved levels brought up to 0.2.1: the dead names go, and a level that may already edit and start a stack may update it. */
+export function upgradeApiTiers(tiers: ApiTierPolicy[]): ApiTierPolicy[] {
+  return tiers.map((t) => {
+    const kept = t.allowedActions.filter((a) => !DEAD_ACTIONS.has(a));
+    const updates = kept.includes('compose.edit') && kept.includes('compose.up') && !kept.includes('stack.update');
+    return { ...t, allowedActions: updates ? [...kept, 'stack.update'] : kept };
+  });
+}

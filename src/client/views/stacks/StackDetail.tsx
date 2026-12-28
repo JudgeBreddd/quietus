@@ -49,6 +49,7 @@ import {
   TIER_FEEDBACK,
   TIERS,
 } from './shared';
+import { StackTools } from './StackTools';
 import { StatusBanner } from './StatusBanner';
 
 /** U07: says which compose label sets a field, so its controls being off explains itself. */
@@ -268,7 +269,7 @@ export function StackDetail(props: {
       </>
     );
 
-  async function runLifecycle(op: 'up' | 'stop' | 'down' | 'restart' | 'pull' | 'clean-orphans') {
+  async function runLifecycle(op: 'up' | 'recreate' | 'stop' | 'down' | 'restart' | 'pull' | 'clean-orphans') {
     if (!selected) return;
     // C02: a protected stack asks for its typed name instead (the server's 409; one box in apiFetch).
     if (op === 'down' && !isProtected(selected)) {
@@ -276,6 +277,15 @@ export function StackDetail(props: {
         title: `Compose Down ${selected.name}?`,
         description: 'Removes the stack\'s containers and networks. Volumes and config files are kept.',
         confirmLabel: 'Compose Down',
+      });
+      if (!yes) return;
+    }
+    if (op === 'recreate' && !isProtected(selected)) {
+      const yes = await confirmAction({
+        title: `Force recreate ${selected.name}?`,
+        description: 'Makes new containers even if nothing changed, so the stack is down for a moment. Fixes a lost network or a stuck container. Volumes and config files are kept.',
+        confirmLabel: 'Force Recreate',
+        tone: 'warn',
       });
       if (!yes) return;
     }
@@ -472,6 +482,15 @@ export function StackDetail(props: {
             <div role="group" aria-label="Routine actions" className="flex flex-wrap gap-1.5">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('up')}>
                 {doing(LIFECYCLE_BUSY.up, 'Up / Recreate')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || isSelf}
+                title={isSelf ? 'Quietus cannot recreate itself' : 'New containers even if nothing changed (keeps volumes & files)'}
+                onClick={() => void runLifecycle('recreate')}
+              >
+                {doing(LIFECYCLE_BUSY.recreate, 'Force Recreate')}
               </Button>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('restart')}>
                 {doing(LIFECYCLE_BUSY.restart, 'Restart')}
@@ -779,6 +798,8 @@ export function StackDetail(props: {
                   })}
                 </div>
               </div>
+
+              <StackTools key={selected.name} stack={selected} busy={busy} />
 
               {!!selected.labelWarnings?.length && (
                 <div data-testid="label-warnings" className="space-y-1 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs">

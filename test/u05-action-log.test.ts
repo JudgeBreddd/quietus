@@ -33,6 +33,7 @@ describe('U05: who did what', () => {
     ['PATCH', '/api/stacks/plain', { runbook: 'call me' }, 'plain', /^Saved the stack settings$/],
     ['POST', '/api/stacks/plain/lifecycle/restart', {}, 'plain', /^Ran compose restart on plain$/],
     ['POST', '/api/stacks/plain/containers/plain-app/restart', {}, 'plain', /^Ran docker restart on container plain-app$/],
+    ['POST', '/api/stacks/plain/lifecycle/recreate', {}, 'plain', /^Ran compose recreate on plain$/],
     ['POST', '/api/stacks/plain/hold/clear', {}, 'plain', /^Asked to clear a hold; there was none$/],
     ['POST', '/api/images/pin', { ref: 'busybox:1.36', pinned: true }, 'system', /^Changed the pinned images$/],
     ['POST', '/api/queue', { stackName: 'plain', kind: 'manual-task', summary: 'look' }, 'system', /^Queued a job$/],

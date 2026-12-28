@@ -112,9 +112,9 @@ Tags add to the policy. Set them on the stack's page:
 
 ## Status and known gaps
 
-Version 0.2.0. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
+Version 0.2.1. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
 
-**Tested:** every change runs about 2,000 unit tests, 210 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
+**Tested:** every change runs about 2,000 unit tests, 214 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
 
 **Known gaps:**
 

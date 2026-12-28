@@ -8,7 +8,7 @@ import { type ConfirmNameRequest, setConfirmNameAsker } from '@/lib/api';
 /** Guard action (src/server/guard.ts) -> what the dialog says and what its button says. */
 const WORDS: Record<string, { phrase: string; button: string }> = {
   update: { phrase: 'update', button: 'Update' },
-  'compose-up': { phrase: 'start (compose up)', button: 'Start' },
+  'compose-up': { phrase: 'start or recreate (compose up)', button: 'Start' },
   stop: { phrase: 'stop', button: 'Stop' },
   down: { phrase: 'take down (compose down)', button: 'Take down' },
   purge: { phrase: 'purge', button: 'Purge' },

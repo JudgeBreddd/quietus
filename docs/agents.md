@@ -28,9 +28,19 @@ Set per stack, on the stack's page. You can edit what each level contains.
 | Level | Allows |
 |---|---|
 | `L0` | Read only |
-| `L1` | Restart, pull, back up, restore, test a health URL |
-| `L2` | Edit the compose file (with a snapshot), start and stop the stack, run allowlisted commands |
+| `L1` | Restart, back up, restore, test a health URL |
+| `L2` | Install the waiting update, edit the compose file (with a snapshot), start the stack, run allowlisted commands |
 | `L3` | Command templates you write |
+
+These are off at every level until you tick them on the Agents & API page:
+
+- start or stop a container, or stop the stack
+- recreate the containers
+- pull images
+- remove containers that are no longer in the compose file
+- remove the stack's containers (volumes and files stay)
+
+An update by the agent is the same one you get from **Update Now**: backup, new image, health check, rollback if it fails. It can only install the version that is waiting, and never a new major version of a database. An agent can't delete volumes, images or files at any level, can't start a stack you put on hold, and can't stop or update Quietus.
 
 ## What holds it in
 

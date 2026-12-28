@@ -100,6 +100,17 @@ export interface ContainerRecord {
   database?: boolean;
 }
 
+/** One container's networks and host ports, asked and got (GET /stacks/:name/why). */
+export interface ContainerWhy {
+  name: string;
+  state: string;
+  networks: string[];
+  /** `host`, `none` or `container:<id>`: it has no network of its own, by choice. */
+  sharesNetwork: string | null;
+  ports: Array<{ host: string; container: string; open: boolean; heldBy: { container: string; stack: string } | null }>;
+  diagnosis: string | null;
+}
+
 export type BackupSchedule = 'off' | 'every-12h' | 'daily-03' | 'weekly-sun-03';
 
 export interface StackRecord {

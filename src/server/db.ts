@@ -42,7 +42,7 @@ import type {
 } from '../shared/types.js';
 import { BACKUP_POLICY_FIELDS, GUARDED_FIELDS, type GuardActor, invalidTags, isProtected, logRefusal, protectedChange, protectedJobReason } from './guard.js';
 
-import { DEFAULT_API_TIERS } from '../shared/api-tiers.js';
+import { DEFAULT_API_TIERS, upgradeApiTiers } from '../shared/api-tiers.js';
 import { ALERT_CHANNELS, configuredChannels } from '../shared/alert-channels.js';
 
 /** Settings whose value is, or may hold, a secret (a webhook URL carries its token; the status objects carry the URL's reply). An import preview never shows their values. */
@@ -257,6 +257,7 @@ export class QuietusDB {
     this.trustProxyHeader = trustProxyHeader.trim();
     this.migrate();
     this.ensureSettings();
+    if (this.firstTime('v021ApiTiers')) this.updateSettings({ apiTiers: upgradeApiTiers(this.getSettings().apiTiers) });
   }
 
   private migrate(): void {
