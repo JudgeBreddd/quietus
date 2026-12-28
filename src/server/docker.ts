@@ -773,6 +773,14 @@ export class DockerClient {
     return repoDigestsOf(await this.request<ImageDigests>('GET', `/images/${encodeURIComponent(c.Image)}/json`), c.Config?.Image ?? '');
   }
 
+  /** The version the image a container runs states in its own label (`org.opencontainers.image.version`), or null. Read-only. */
+  async imageVersion(containerName: string): Promise<string | null> {
+    const c = await this.request<{ Image?: string }>('GET', `/containers/${encodeURIComponent(containerName)}/json`);
+    if (!c.Image) return null;
+    const i = await this.request<{ Config?: { Labels?: Record<string, string> | null } }>('GET', `/images/${encodeURIComponent(c.Image)}/json`);
+    return i.Config?.Labels?.['org.opencontainers.image.version']?.trim() || null;
+  }
+
   async pullImage(image: string): Promise<string> {
     const { stdout, stderr } = await execFileAsync('docker', ['pull', image], { timeout: 300_000 });
     return (stdout + '\n' + stderr).trim();
@@ -1263,6 +1271,13 @@ export class DockerClient {
     return name === 'on-failure' && Number(count) > 0 ? `on-failure:${count}` : name;
   }
 
+  /** When a stopped container's last run ended; null while it runs or when it never ran. */
+  async finishedAt(containerName: string): Promise<string | null> {
+    const { stdout } = await this.runDocker(['container', 'inspect', '-f', '{{.State.Running}} {{.State.FinishedAt}}', containerName], 30_000);
+    const [running, at = ''] = stdout.trim().split(/\s+/);
+    return running === 'false' && !at.startsWith('0001-') && Number.isFinite(Date.parse(at)) ? at : null;
+  }
+
   /** R05 P2-3: sets a container's restart policy (`docker update --restart`); nothing else about the container changes. */
   async setRestartPolicy(containerName: string, policy: string): Promise<void> {
     if (!/^(no|always|unless-stopped|on-failure(:\d+)?)$/.test(policy)) throw new Error(`Not a restart policy: ${policy}`);
@@ -1494,6 +1509,19 @@ export class DockerClient {
     });
   }
 
+  /**
+   * The TCP ports something in the container listens on for others (loopback left out), from its /proc. Read-only. Fails
+   * when the container does not run or its image has no `cat`.
+   */
+  async listeningPorts(containerName: string): Promise<number[]> {
+    // `cat` fails on a missing tcp6 (IPv6 off), after it printed tcp: what it printed counts.
+    const { stdout } = await this.execInContainer(containerName, ['cat', '/proc/net/tcp', '/proc/net/tcp6'], 10_000).catch((err: { stdout?: string }) => {
+      if (err.stdout) return { stdout: err.stdout };
+      throw err;
+    });
+    return parseListening(stdout);
+  }
+
   subscribeEvents(onEvent: (ev: DockerEvent) => void): () => void {
     const filters = encodeURIComponent(JSON.stringify({ type: ['container'], event: ['kill', 'stop', 'die', 'oom', 'health_status', 'start', 'destroy'] }));
     const req = http.request(
@@ -1565,6 +1593,17 @@ export function servicesWithProfiles(plan: ComposePlan): string[] {
 }
 
 /** The client's public surface. Code takes this type so tests can pass a typed fake (test/helpers/fake-docker.ts). */
+/** The listening ports in /proc/net/tcp and tcp6 text: state 0A, on an address other than 127.x or ::1. */
+export function parseListening(text: string): number[] {
+  const ports = new Set<number>();
+  for (const line of text.split('\n')) {
+    const m = /^\s*\d+: ([0-9A-F]{8}|[0-9A-F]{32}):([0-9A-F]{4}) [0-9A-F]+:[0-9A-F]{4} 0A /i.exec(line);
+    // The kernel prints each 32-bit word in host byte order: 127.0.0.11 is 0B00007F, ::1 ends in 01000000.
+    if (m && !/7F$/i.test(m[1]!.slice(0, 8)) && !/^(0{24}01000000|0{16}FFFF0000[0-9A-F]{6}7F)$/i.test(m[1]!)) ports.add(parseInt(m[2]!, 16));
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
 export type DockerApi = Pick<DockerClient, keyof DockerClient>;
 
 /** Unit tests only: a client or fake that runs `up` without the stack lock. Nothing under src/ passes it (a test checks). */

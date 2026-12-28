@@ -57,6 +57,8 @@ const SERVER_STACK_SHAPE = {
   pendingUpdate: z.object({ newTag: text }).passthrough().nullable(),
   pendingUpdates: z.array(z.object({ serviceName: text, newTag: text }).passthrough()),
   failedUpdates: z.array(z.object({ serviceName: text, tag: text }).passthrough()),
+  briefings: z.array(z.object({ serviceName: text, newTag: text, verdict: text, why: text }).passthrough()),
+  skippedUpdates: z.array(z.object({ update: z.object({ serviceName: text, newTag: text }).passthrough(), reason: text, reviewOn: text }).passthrough()),
 } satisfies { [K in keyof StackRecord]?: z.ZodTypeAny };
 
 const STORED_STACK_SHAPE: Record<string, z.ZodTypeAny> = { ...WRITABLE_STACK_SHAPE, ...SERVER_STACK_SHAPE };
@@ -142,6 +144,7 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   agentMaxMinutes: amount,
   agentMaxAttempts: amount,
   agentOnFailedUpdate: z.boolean(),
+  briefBigUpdates: z.boolean(),
   watchOnly: z.boolean(),
   sandboxDriver: z.enum(['sibling-container', 'sbx-microvm']),
   systemPrompt: text,

@@ -10,6 +10,8 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
 import { api } from '@/lib/api';
+import { SkippedUpdateRow } from '@/components/skipped-update';
+import { activeSkips, reviewDue } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
 import { actorLabel, backupNotes, formatBytes, formatRelative } from '@/lib/utils';
 import { getStackStatus, issueContainers, suggestedTierId } from './stacks/shared';
@@ -92,6 +94,11 @@ export function OverviewView(props: {
         .join(' · ');
 
   const pendingStacks = stacks.filter((s) => s.pendingUpdate !== null);
+  // The ones to look at again come first.
+  const skipped = stacks
+    .flatMap((s) => activeSkips(s).map((skip) => ({ stack: s.name, skip })))
+    .sort((a, b) => a.skip.reviewOn.localeCompare(b.skip.reviewOn));
+  const skipsDue = skipped.filter((k) => reviewDue(k.skip)).length;
 
   const inboxStacks = unassigned.filter((s) => s.composeFile !== null);
   const looseContainers = unassigned.filter((s) => s.composeFile === null);
@@ -332,7 +339,7 @@ export function OverviewView(props: {
           tip="Apps that have a newer version available from your watcher (WUD/DIUN). Click to see the list."
           icon={<Layers className="h-4 w-4 text-primary" />}
           value={metrics.pendingUpdates}
-          detail={`${metrics.unassignedStacks} unassigned · click to view`}
+          detail={`${metrics.unassignedStacks} unassigned${skipped.length > 0 ? ` · ${skipped.length} skipped` : ''}${skipsDue > 0 ? `, ${skipsDue} to review` : ''} · click to view`}
           onOpen={() => setModal('updates')}
         />
         <KpiCard
@@ -496,7 +503,7 @@ export function OverviewView(props: {
           <DialogContent title="Pending Updates" description="Newer image tags reported by your configured watcher (WUD / DIUN / custom).">
             {pendingStacks.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No pending updates reported yet. Make sure your watcher (WUD or DIUN) is pointed at Quietus's webhook URL in Settings.
+                {skipped.length > 0 ? 'Nothing is waiting besides the updates you skipped.' : "No pending updates reported yet. Make sure your watcher (WUD or DIUN) is pointed at Quietus's webhook URL in Settings."}
               </p>
             ) : (
               <div className="space-y-2">
@@ -510,6 +517,18 @@ export function OverviewView(props: {
                     </div>
                     <Badge>{s.tier}</Badge>
                   </div>
+                ))}
+              </div>
+            )}
+            {skipped.length > 0 && (
+              <div className="mt-4 space-y-2">
+                <div className="text-xs font-medium">Skipped ({skipped.length})</div>
+                {skipped.map((k) => (
+                  <SkippedUpdateRow key={`${k.stack}/${k.skip.update.serviceName}/${k.skip.update.newTag}`} skip={k.skip} stackName={k.stack}>
+                    <Button size="sm" variant="outline" className="h-6 px-2 text-[0.75rem]" aria-label={`Open ${k.stack}`} onClick={() => { window.location.hash = `#/stacks/${encodeURIComponent(k.stack)}`; }}>
+                      Open
+                    </Button>
+                  </SkippedUpdateRow>
                 ))}
               </div>
             )}

@@ -1,6 +1,6 @@
 # Agents
 
-An agent is a coding assistant (Claude Code or Codex) that Quietus starts in a throwaway container to handle one job: a major update, or a stack that keeps crashing. It is optional. Without one, Quietus marks those jobs as needing you and sends an alert. Agents never run on a stack tagged `protected`.
+An agent is a coding assistant (Claude Code or Codex) that Quietus starts in a throwaway container to handle one job: a major update, or a stack that keeps crashing. It is optional. Without one, Quietus marks those jobs as needing you and sends an alert. Agents never work on a stack tagged `protected`; they can [read up on an update](#update-briefings) of one.
 
 ## Turning it on
 
@@ -41,6 +41,15 @@ These are off at every level until you tick them on the Agents & API page:
 - remove the stack's containers (volumes and files stay)
 
 An update by the agent is the same one you get from **Update Now**: backup, new image, health check, rollback if it fails. It can only install the version that is waiting, and never a new major version of a database. An agent can't delete volumes, images or files at any level, can't start a stack you put on hold, and can't stop or update Quietus.
+
+## Update briefings
+
+**Brief me**, beside a waiting update, has an agent read up on it: the release notes between your version and the new one, and the open bug reports. It answers "Go", "Wait", "Needs a move first" or "Not sure", and why. This takes a few minutes.
+
+- **It is advice.** It holds nothing back and starts nothing.
+- **It can't touch the stack.** Its token opens nothing in Quietus. It gets a text with the notes, the reports, the stack's compose file and its runbook, secrets masked. That text goes to your model provider, for a `protected` stack too.
+- **From GitHub** Quietus asks for the project's releases and issues, without a login. It sends the project's name and the version, nothing about your server. For an image whose project it can't find, there are no notes, and the briefing says so.
+- **Brief me before big updates**, in Settings, does this by itself for new major versions, protected stacks included, at most three a day. It is off by default, because each briefing uses some of your AI plan.
 
 ## What holds it in
 

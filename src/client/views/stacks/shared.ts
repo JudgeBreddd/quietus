@@ -1,5 +1,7 @@
 import { confirmAction } from '@/lib/confirm';
-import type { ApiAccessTier, BackupSchedule, LabelRule, StackRecord, UpdateTier } from '@shared/types';
+import { runningUpdate } from '@shared/failed-update';
+import { formatRelative } from '@/lib/utils';
+import type { ApiAccessTier, BackupSchedule, LabelRule, PendingUpdate, StackRecord, UpdateTier } from '@shared/types';
 
 // Constants and pure helpers the Stacks screen's list, detail and dialogs share (moved out of StacksView.tsx, X11).
 
@@ -9,6 +11,18 @@ export const BACKUP_SCHEDULES: Array<{ id: BackupSchedule; label: string }> = [
   { id: 'daily-03', label: 'Daily 03:00' },
   { id: 'weekly-sun-03', label: 'Weekly Sun 03:00' },
 ];
+
+/**
+ * 0.2.2: what the owner can do with a waiting update. `agent`: the policy sends it to the agent. `now`: Quietus can install
+ * it on a click; never a new major of a database, whose data has to move.
+ */
+export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold'>): { agent: boolean; now: boolean; routed: boolean } {
+  const routed =
+    stack.tier === 'agent-only' ||
+    (p.semverDiff === 'major' && stack.tier !== 'auto-all') ||
+    (p.databaseHold === 'major' && stack.tier !== 'unassigned' && stack.tier !== 'pinned');
+  return { agent: routed && !isProtected(stack), now: p.databaseHold !== 'major', routed };
+}
 
 export const TIERS: UpdateTier[] = ['unassigned', 'auto-all', 'auto-minor', 'agent-only', 'pinned'];
 export const API_TIERS: ApiAccessTier[] = ['L0', 'L1', 'L2', 'L3'];
@@ -77,11 +91,35 @@ export function detectStackLabels(stack: StackRecord, rules: LabelRule[]): strin
 /** 'loose' = a container that is not part of a compose stack; Quietus does not manage it, so it is never counted as a stack needing attention. */
 export type StackStatus = 'ok' | 'issue' | 'down' | 'loose';
 
-/** The containers of a stack that are not running cleanly: not stopped by the owner, not asleep, not a clean exit, not a healthy runner. */
+/** 0.2.2: down because Quietus itself stopped it for the backup of an update that runs now. */
+export const stoppedForBackup = (s: StackRecord, c: { name: string; state: string }) => c.state !== 'running' && Boolean(s.activity?.stopped?.includes(c.name));
+
+/** 0.2.2: what the operations that hold a stack are called on screen; one not listed is a short lifecycle action. */
+const OPERATIONS: Record<string, string> = {
+  update: 'Updating',
+  'auto-update': 'Updating',
+  'scheduled-update': 'Updating',
+  backup: 'Backing up',
+  restore: 'Restoring a backup',
+  'start-after-backup': 'Starting containers that a backup had stopped',
+  purge: 'Removing this stack',
+};
+
+/** 0.2.2: what Quietus is doing on this stack right now, as one plain line. */
+export function activityLine(s: StackRecord): string {
+  const a = s.activity;
+  if (!a) return '';
+  const update = runningUpdate(s);
+  const what = update ? `Updating ${update.serviceName} to ${update.tag}` : (OPERATIONS[a.op] ?? `Working on it (${a.op.replace(/-/g, ' ')})`);
+  return `${what}${a.step ? `: ${a.step}` : ''}. Started ${formatRelative(a.startedAt)}.`;
+}
+
+/** The containers of a stack that are not running cleanly: not stopped by the owner, not by Quietus for a backup, not asleep, not a clean exit, not a healthy runner. */
 export const issueContainers = (s: StackRecord) =>
   s.containers.filter(
     (c) =>
       !s.operatorStopped?.[c.name] &&
+      !stoppedForBackup(s, c) &&
       c.health !== 'sleeping' &&
       !(c.state === 'exited' && c.exitCode === 0) &&
       !(c.state === 'running' && c.health !== 'unhealthy'),

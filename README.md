@@ -6,7 +6,7 @@
 
 ## Why it's worth it
 
-- **A failed update is rolled back for you.** Quietus backs up the stack's data, swaps the image and watches the health checks. If they fail, it restores the old image, the data it backed up and every file it changed, tells you once, and does not try that version again.
+- **A failed update is rolled back for you.** Quietus backs up the stack's data, swaps the image and watches the health checks. If they fail, it restores the old image, the data it backed up and every file it changed, tells you once, and does not try that version again. If only the download failed because the registry was busy or down, it tries again later. If the app says its data has to be moved by hand first, Quietus shows that sentence and leaves newer versions alone too.
 - **You decide how hands-off each stack is.** Every stack gets one policy: apply everything, apply only minor updates, hand each one to an agent, or never touch it. New stacks do nothing until you pick.
 - **The backup is checked before the update starts.** Quietus restores it in a throwaway copy: the dump is loaded into a second database, the folders are unpacked. A backup that does not restore stops the update.
 - **Your compose files stay yours.** Quietus reads them where they are, changes the one value it needs, and keeps your comments and order. Remove Quietus and everything runs as before.
@@ -77,7 +77,7 @@ new version found ──► policy for this stack? ──► wait, ask, or go
 | `unassigned` | Nothing. You see it in the inbox |
 | `auto-all` | Every update is applied, major versions too. Only a new major of a **database** waits for you |
 | `auto-minor` | Patch and minor updates are applied. A major one, or a new image of a tag like `latest`, goes to the agent queue |
-| `agent-only` | Every update goes to the agent queue |
+| `agent-only` | Every update goes to the agent queue; **Update Now** installs one yourself |
 | `pinned` | Never updated |
 
 The **agent queue** is a list of jobs that need judgment. If you set up an agent, it takes them one at a time. If you don't, Quietus marks the job as needing you, sends the alert, and you press Update yourself when you're ready.
@@ -88,7 +88,7 @@ Tags add to the policy. Set them on the stack's page:
 
 | Tag | Effect |
 |---|---|
-| `protected` | For data you can't lose. No automatic updates and no agent; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
+| `protected` | For data you can't lose. No automatic updates, and no agent works on it; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
 | `shadow-dry-run` | First boots the new image in an isolated network, with your folders read-only. If it fails, the running stack is not touched |
 | `window:02-05` | Automatic updates run only between these hours (set `TZ` on the container, or it is UTC) |
 | `blue-green` | For apps without data: skips the backup, so the update is quicker (`protected` overrides this). Despite the name, two versions never run side by side |
@@ -97,7 +97,7 @@ Tags add to the policy. Set them on the stack's page:
 
 ![A stack's page: its containers, update policy, tags and the agent's permission level](docs/images/stack.png)
 
-**Also in the box:** start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; keep a stack's policy in its own compose file with [labels](docs/configuration.md#settings-in-your-compose-file); clean up unused images; scheduled backups; alerts straight to your phone or browser, or through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
+**Also in the box:** skip a version with your reason and a date to look again; have an agent [read up on an update](docs/agents.md#update-briefings) before you install it; switch `latest` to the version it really runs; start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; keep a stack's policy in its own compose file with [labels](docs/configuration.md#settings-in-your-compose-file); clean up unused images; scheduled backups; alerts straight to your phone or browser, or through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
 
 ## Details
 
@@ -112,13 +112,13 @@ Tags add to the policy. Set them on the stack's page:
 
 ## Status and known gaps
 
-Version 0.2.1. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
+Version 0.2.2. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
 
-**Tested:** every change runs about 2,000 unit tests, 214 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
+**Tested:** every change runs about 2,100 unit tests, 228 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
 
 **Known gaps:**
 
-- **"Healthy" is only as good as your health check.** For a container without one, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page. An app that Docker still calls "starting" gets up to 30 minutes.
+- **"Healthy" is only as good as your health check.** For a container without one, an update counts as done when the new version answers on a port the old one had open; after that, healthy means it is still running. Add a health check or set an HTTP probe on the stack's page. An app that Docker still calls "starting" gets up to 30 minutes.
 - **The app is offline while its backup runs.** Seconds for a small app; as long as the copy takes for a large folder. A database saved by a dump stays up, and so does a stack that serves the host's DNS, such as Pi-hole.
 - **Protected data in system folders is not guarded.** A protected stack that keeps data under `/etc`, `/tmp` or `/run` (for example `/etc/pihole`) gets no protection for that folder.
 - **Changes made outside Quietus are not controlled by it.** Don't run Watchtower on the same stacks.

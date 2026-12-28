@@ -647,17 +647,17 @@ export class BackupManager {
   }
 
   /**
-   * Restores exactly this backup or throws; a failure is written to the work log as well (R05). `leaveStopped` names a
-   * service not to start again afterwards (a rollback recreates it on the old image itself). `leaveRefused` (a rollback):
+   * Restores exactly this backup or throws; a failure is written to the work log as well (R05). `leaveStopped` names the
+   * services not to start again afterwards (a rollback recreates them on the old image itself). `leaveRefused` (a rollback):
    * a folder of a database backup that the folder check refuses is left as it is instead of failing the restore; the
    * dump and the other folders are restored. Returns those folders, each with why (empty when all was restored; the
    * `void` in the type is for test doubles that override this and return nothing).
    */
-  async restoreBackup(stack: StackRecord, backupId: string, opts: { leaveStopped?: string; leaveRefused?: boolean } = {}): Promise<string[] | void> {
+  async restoreBackup(stack: StackRecord, backupId: string, opts: { leaveStopped?: string[]; leaveRefused?: boolean } = {}): Promise<string[] | void> {
     const backup = this.db.listBackups(stack.name).find((b) => b.id === backupId);
     if (!backup) throw new Error(`Backup ${backupId} not found for stack ${stack.name}`);
     try {
-      return await this.restoreExactly(stack, backup, opts.leaveStopped ?? null, opts.leaveRefused ?? false);
+      return await this.restoreExactly(stack, backup, opts.leaveStopped ?? [], opts.leaveRefused ?? false);
     } catch (err) {
       this.db.addWorkLog({
         queueId: null,
@@ -678,7 +678,7 @@ export class BackupManager {
    * after the stop or once the load began leaves everything stopped, names it and holds the stack, so nothing (an
    * update, the agent, a start button) runs on half-restored data, whoever called the restore.
    */
-  private async restoreExactly(stack: StackRecord, backup: BackupRecord, leaveStopped: string | null, leaveRefused: boolean): Promise<string[]> {
+  private async restoreExactly(stack: StackRecord, backup: BackupRecord, leaveStopped: string[], leaveRefused: boolean): Promise<string[]> {
     const hold = this.db.getStack(stack.name)?.hold;
     if (hold) throw new Error(`${heldMessage(stack.name, hold)} Clear the hold first, then restore.`);
     const custom = backup.driver === 'custom';
@@ -830,7 +830,7 @@ export class BackupManager {
         this.db.setStackHold(stack.name, null);
         const byName = new Map(fresh.map((c) => [c.name, c]));
         for (const name of [...stopped]) {
-          if (leaveStopped && byName.get(name)?.serviceName === leaveStopped) continue;
+          if (leaveStopped.includes(byName.get(name)?.serviceName ?? '')) continue;
           await this.docker.containerLifecycle(name, 'start');
           stopped.splice(stopped.indexOf(name), 1);
         }

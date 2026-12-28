@@ -4,6 +4,7 @@ import {
   heldBadge,
   imageLines,
   latestFor,
+  notRehearsedWhy,
   parseStopPatterns,
   pendingHoldText,
   rowForRecipe,
@@ -141,4 +142,13 @@ test('C04 UI review P3: the approval screen shows the rehearsal of the recipe it
   const rows = [at('r3', null, '2026-12-10T12:00:00Z'), at('r2', 'B', '2026-12-10T11:00:00Z'), at('r1', 'A', '2026-12-10T10:00:00Z'), at('r0', 'A', '2026-12-10T09:00:00Z')];
   assert.equal(rowForRecipe(rows, 'A')?.id, 'r1');
   assert.equal(rowForRecipe(rows, 'C'), null);
+});
+
+test('0.2.2: a try that did not run says why on the update row; a real result, a running one and no row say nothing', () => {
+  const base: RehearsalRowView = { id: 'x', stack: 's', service: 'web', oldDigest: null, newDigest: null, network: 'sealed', result: 'not rehearsed', reasons: ['not rehearsed: rehearsals are off'], report: null, startedAt: '2026-12-28T10:00:00Z', finishedAt: '2026-12-28T10:00:01Z' };
+  assert.equal(notRehearsedWhy(base), 'Last try did not run: rehearsals are off');
+  assert.equal(notRehearsedWhy({ ...base, reasons: ['not rehearsed: a', 'b', 'c'] }), 'Last try did not run: a (and 2 more, in the report)');
+  assert.equal(notRehearsedWhy({ ...base, result: 'failed' }), null);
+  assert.equal(notRehearsedWhy({ ...base, result: null, finishedAt: null }), null);
+  assert.equal(notRehearsedWhy(null), null);
 });

@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { api } from '@/lib/api';
 import { formatRelative } from '@/lib/utils';
-import { heldBadge, imageLines, latestFor, pendingHoldText, pollStep, recipeHoldText, rehearsalBadge, rehearseRequest, type RecipeView, type RehearsalRowView } from '@/lib/rehearsal';
+import { heldBadge, imageLines, latestFor, notRehearsedWhy, pendingHoldText, pollStep, recipeHoldText, rehearsalBadge, rehearseRequest, type RecipeView, type RehearsalRowView } from '@/lib/rehearsal';
 import { RecipeSteps } from '@/components/recipe-approval';
 import type { PendingUpdate } from '@shared/types';
 
@@ -95,6 +95,7 @@ export function RehearsalControls({ stack, pending, disabled }: { stack: string;
   const badge = row ? (held ? heldBadge(row, pending.digest) : rehearsalBadge(row)) : null;
   const images = row ? imageLines(row.oldDigest, row.newDigest) : null;
   const rep = row?.report ?? null;
+  const why = notRehearsedWhy(row);
   return (
     <>
       <Button
@@ -127,6 +128,11 @@ export function RehearsalControls({ stack, pending, disabled }: { stack: string;
           title="No rehearsal of this service yet. An update replays a recipe on live only after a rehearsal of exactly this update passed on a copy."
         >
           Not rehearsed
+        </Badge>
+      )}
+      {why && (
+        <Badge variant="outline" className="h-auto w-full whitespace-normal break-words text-left" data-testid="rehearsal-why">
+          {why}
         </Badge>
       )}
       {holdLine && (

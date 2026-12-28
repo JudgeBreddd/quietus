@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Browser, Page } from 'playwright-core';
+import { INTERRUPTED } from '../../src/shared/failed-update.js';
+import type { ContainerRecord } from '../../src/shared/types.js';
 import {
   ADMIN,
   launch,
@@ -1341,6 +1343,305 @@ for (const w of WIDTHS) {
         s.db.updateStack('stack-03', { pendingUpdate: pending });
         await context.close();
       }
+    });
+
+    it('0.2.2: Rehearse while rehearsals are off says so on the row, and Settings has the folder with its refusal', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByTestId('rehearse-button').first().click();
+        const why = page.getByTestId('rehearsal-why').first();
+        await why.waitFor();
+        assert.match(await why.innerText(), /rehearsals are off: no rehearsal folder is set \(Settings, Rehearsed updates\)/);
+        assert.ok(await why.evaluate((el) => el.scrollWidth - el.clientWidth <= 1), 'the reason is not cut');
+        await why.scrollIntoViewIfNeeded();
+        await shot(page, 'rehearse-off', w);
+        await page.goto(`${s.url}/#/settings`);
+        const card = page.getByTestId('settings-rehearsal');
+        const dir = card.getByLabel(/^Rehearsal folder/);
+        await dir.fill('not/absolute');
+        await dir.blur();
+        await card.getByText(/Not saved: .*not an absolute path/).waitFor();
+        await card.scrollIntoViewIfNeeded();
+        await shot(page, 'settings-rehearsal-dir', w);
+        assert.equal(s.db.getSettings().rehearsalDir ?? '', '');
+      } finally {
+        s.db.sqlite.exec("DELETE FROM rehearsals WHERE stack = 'stack-03'");
+        await context.close();
+      }
+    });
+
+    it('0.2.2: Brief me on an update shows it is reading, then the answer, and Settings has the switch', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      const chain = s.db.getSettings().providerChain;
+      const claude = { id: 'claude', provider: 'claude', enabled: true, model: 'm', authMode: 'oauth-mount', authPathOrEnv: null, sandboxImage: 'x' } as unknown as (typeof chain)[number];
+      s.db.updateSettings({ providerChain: [claude] });
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByTestId('brief-me').click();
+        await page.getByRole('button', { name: 'Reading up...', exact: true }).waitFor();
+        assert.equal(await page.getByTestId('brief-me').isDisabled(), true);
+        const out = { verdict: 'move', why: 'PostgreSQL 17 cannot read files written by 16, so the data has to be moved first.', points: ['Take a dump with 16, then load it into an empty 17.', 'No open bug report is about this move.'] };
+        s.briefing.answer(`BRIEFING: ${JSON.stringify(out)}`);
+        // The answer reaches the page by itself: no reload here.
+        const note = page.getByTestId('briefing');
+        await note.getByText('Needs a move first', { exact: true }).waitFor();
+        await note.getByText(out.points[0]!).waitFor();
+        await page.getByRole('button', { name: 'Brief me', exact: true }).waitFor();
+        await note.scrollIntoViewIfNeeded();
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('briefing', v)), []);
+        assert.equal(await sidewaysOverflow(page), 0);
+        await shot(page, 'briefing', w);
+
+        await page.goto(`${s.url}/#/settings`);
+        const box = page.getByRole('switch', { name: 'Brief me before big updates' });
+        await box.scrollIntoViewIfNeeded();
+        await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PATCH'), box.click()]);
+        assert.equal(s.db.getSettings().briefBigUpdates, true);
+        await page.getByRole('switch', { name: 'Brief me before big updates', checked: true }).waitFor();
+        await shot(page, 'briefing-setting', w);
+        assert.equal(await sidewaysOverflow(page), 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        s.db.updateSettings({ providerChain: chain, briefBigUpdates: false });
+        s.db.updateStack('stack-03', { briefings: [] });
+        await context.close();
+      }
+    });
+
+    it('0.2.2: skip an update with a reason, find it in the Skipped lists, and have it offered again', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      const pending = s.db.getStack('stack-03')!.pendingUpdate!;
+      const reason = 'Nextcloud does not support 17 yet';
+      const axe = async (where: string) => assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey(where, v)), []);
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByRole('button', { name: 'Skip', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: /^Skip 17 for stack-03/ });
+        await dialog.waitFor();
+        const go = dialog.getByRole('button', { name: 'Skip this version', exact: true });
+        assert.equal(await go.isDisabled(), true, 'a skip needs a reason');
+        await dialog.getByLabel('Why are you skipping it?').fill(reason);
+        assert.ok(Date.parse(await dialog.getByLabel('Look at it again on').inputValue()) > Date.now() + 150 * 86_400_000, 'about six months ahead');
+        await axe('skip-dialog');
+        assert.equal(await sidewaysOverflow(page), 0);
+        await shot(page, 'skip-dialog', w);
+        await go.click();
+        await dialog.waitFor({ state: 'detached' });
+        const row = page.getByTestId('skipped-update');
+        await row.getByText(`Why: ${reason}`).waitFor();
+        assert.equal(await page.getByTestId('update-button').count(), 0, 'the update is hidden');
+        await row.scrollIntoViewIfNeeded();
+        await shot(page, 'skipped-stack', w);
+
+        // Its review day comes, and the Overview says so.
+        s.db.updateStack('stack-03', { skippedUpdates: s.db.getStack('stack-03')!.skippedUpdates!.map((k) => ({ ...k, reviewOn: '2020-01-01' })) });
+        await page.goto(`${s.url}/#/overview`);
+        await page.reload();
+        await page.getByRole('button', { name: /^Pending Updates.*1 skipped, 1 to review/ }).click();
+        await page.getByTestId('skipped-update').getByText('review due since 2020-01-01').waitFor();
+        await axe('skipped-overview');
+        assert.equal(await sidewaysOverflow(page), 0);
+        await shot(page, 'skipped-overview', w);
+        await page.getByRole('button', { name: 'Open stack-03', exact: true }).click();
+
+        await page.getByRole('button', { name: 'Offer again', exact: true }).click();
+        await page.getByTestId('skipped-before').getByText(reason).waitFor();
+        await page.getByTestId('update-button').waitFor();
+        assert.equal(await page.getByTestId('skipped-update').count(), 0);
+        await page.getByTestId('skipped-before').scrollIntoViewIfNeeded();
+        await shot(page, 'skipped-before', w);
+
+        // Skipped again, for the list and its filter.
+        await page.getByRole('button', { name: 'Skip', exact: true }).click();
+        await dialog.getByLabel('Why are you skipping it?').fill(reason);
+        await go.click();
+        await page.getByTestId('skipped-update').waitFor();
+        await page.goto(`${s.url}/#/stacks`);
+        const more = page.getByRole('button', { name: /^Tools & filters/ });
+        if (await more.isVisible()) await more.click();
+        await page.getByRole('button', { name: 'skipped (1)', exact: true }).click();
+        await page.getByText('Skipped: 17').waitFor();
+        assert.equal(await page.locator('tbody tr').count(), 1);
+        await shot(page, 'skipped-list', w);
+      } finally {
+        s.db.updateStack('stack-03', { pendingUpdate: pending, skippedUpdates: [] });
+        await context.close();
+      }
+      assert.deepEqual(errors, []);
+    });
+
+    it('0.2.2: the page follows an update as it runs, without a refresh, and shows no false alarm', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      const before = s.db.getStack('stack-03')!;
+      const p = before.pendingUpdate!;
+      // Docker's next look at the stack: its container as given, every other stack as it was.
+      const seen = (ctn: Partial<ContainerRecord>) => {
+        const all = s.db.listStacks().flatMap((k) => k.containers.map((c) => (k.name === 'stack-03' ? { ...c, ...ctn } : c)));
+        s.db.upsertDiscoveredContainers(all, all.filter((c) => c.composeFile).map((c) => ({ name: c.stackName, composeFile: c.composeFile as string })));
+      };
+      const { state, health, exitCode } = before.containers[0]!;
+      let finish!: () => void;
+      const gate = new Promise<void>((r) => (finish = r));
+      let running: Promise<void> | undefined;
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByTestId('update-button').waitFor();
+        assert.equal(await page.getByTestId('stack-activity').count(), 0);
+
+        // What the updater does: the lock, the record, the step, the container stopped for the backup.
+        running = s.locks.withStackLock('stack-03', 'update', () => gate);
+        s.db.updateStack('stack-03', {
+          failedUpdates: [{ serviceName: p.serviceName, tag: p.newTag, ...(p.digest ? { digest: p.digest } : {}), failedAt: new Date().toISOString(), message: INTERRUPTED }],
+        });
+        seen({ state: 'exited', health: 'none', exitCode: 137, diagnosis: 'Killed (exit 137)' });
+        s.locks.note('stack-03', { step: 'backing up the data', stopped: before.containers.map((c) => c.name) });
+        const line = page.getByTestId('stack-activity');
+        await line.getByText(`Updating ${p.serviceName} to ${p.newTag}: backing up the data.`).waitFor();
+        await page.getByText('stopped for the backup, comes back by itself').first().waitFor();
+        assert.equal(await page.getByText('Issue Diagnosis').count(), 0, 'no crash is reported');
+        assert.equal(await page.getByText('was interrupted').count(), 0, 'a running update is not an interrupted one');
+        assert.equal(await page.getByTestId('update-button').isDisabled(), true);
+        assert.equal((await page.getByTestId('update-button').innerText()).trim(), 'Updating...');
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('update-running', v)), []);
+        assert.equal(await sidewaysOverflow(page), 0);
+        await shot(page, 'update-running', w);
+
+        s.locks.note('stack-03', { step: 'checking that the new version is healthy' });
+        await line.getByText('checking that the new version is healthy').waitFor();
+
+        // It ends: the line gives way to how it went, again without a refresh.
+        s.db.updateStack('stack-03', { failedUpdates: [] });
+        seen({ state, health, exitCode, diagnosis: undefined });
+        s.db.addWorkLog({ queueId: null, stackName: 'stack-03', actor: 'quietus', provider: null, outcome: 'updated', summary: 'Updated for the test', details: '' });
+        finish();
+        await running;
+        await page.getByText('Updated for the test').first().waitFor();
+        assert.equal(await line.count(), 0);
+        await shot(page, 'update-ended', w);
+      } finally {
+        finish();
+        await running;
+        s.db.updateStack('stack-03', { pendingUpdate: p, failedUpdates: before.failedUpdates ?? [] });
+        seen({ state, health, exitCode, diagnosis: undefined });
+        await context.close();
+      }
+      assert.deepEqual(errors, []);
+    });
+
+    it('0.2.2: an update that needs a manual move says so, and Update Now stays', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      const before = s.db.getStack('stack-03')!;
+      const major = before.pendingUpdate!;
+      const p = { ...major, newTag: '16.5', semverDiff: 'minor' as const };
+      try {
+        s.db.updateStack('stack-03', {
+          tier: 'agent-only',
+          pendingUpdate: p,
+          failedUpdates: [{ serviceName: p.serviceName, tag: '16.4', failedAt: new Date().toISOString(), message: 'Health check failed', manualMove: '16.4 needs a manual data export and import.' }],
+        });
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByText('Needs a manual move', { exact: true }).waitFor();
+        assert.match(await page.getByTestId('manual-move').innerText(), /16\.4 needs its data moved by hand first: .16\.4 needs a manual data export and import\../);
+        await page.getByTestId('update-now').waitFor();
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('manual-move', v)), []);
+        assert.equal(await sidewaysOverflow(page), 0);
+        await page.getByTestId('manual-move').scrollIntoViewIfNeeded();
+        await shot(page, 'manual-move', w);
+      } finally {
+        s.db.updateStack('stack-03', { tier: before.tier, pendingUpdate: major, failedUpdates: before.failedUpdates ?? [] });
+        await context.close();
+      }
+      assert.deepEqual(errors, []);
+    });
+
+    it('0.2.2: an agent-only stack offers Update Now beside Send to Agent, and asks first', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      const before = s.db.getStack('stack-03')!;
+      const major = before.pendingUpdate!;
+      const p = { ...major, newTag: '16.4', semverDiff: 'minor' as const };
+      try {
+        s.db.updateStack('stack-03', {
+          tier: 'agent-only',
+          pendingUpdate: p,
+          failedUpdates: [{ serviceName: p.serviceName, tag: p.newTag, ...(p.digest ? { digest: p.digest } : {}), failedAt: new Date().toISOString(), message: 'Image pull failed. Nothing was changed.', retryAt: new Date(Date.now() + 3600_000).toISOString(), tries: 1 }],
+        });
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        const now = page.getByTestId('update-now');
+        await now.waitFor();
+        assert.equal((await page.getByTestId('update-button').innerText()).trim(), 'Send to Agent');
+        await page.getByText(`Download of ${p.newTag} failed`).waitFor();
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('update-now', v)), []);
+        assert.equal(await sidewaysOverflow(page), 0);
+        await now.scrollIntoViewIfNeeded();
+        await shot(page, 'update-now', w);
+        const sent: Array<{ force?: boolean }> = [];
+        await page.route('**/api/stacks/stack-03/update', async (route) => {
+          sent.push(route.request().postDataJSON() as { force?: boolean });
+          await route.fulfill({ json: { ok: true, message: 'Updated for the test' } });
+        });
+        await now.click();
+        const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ hasText: 'without the agent' }).last();
+        await dialog.getByText('without the agent').waitFor();
+        await shot(page, 'update-now-confirm', w);
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await dialog.waitFor({ state: 'detached' });
+        assert.equal(sent.length, 0);
+        await now.click();
+        await dialog.getByRole('button', { name: 'Update Now', exact: true }).click();
+        await page.getByText('Updated for the test').first().waitFor();
+        assert.deepEqual(sent.map((b) => b.force), [true]);
+        // The seeded update is a database's new major: its data has to move, so only the agent may look at it.
+        s.db.updateStack('stack-03', { pendingUpdate: major, failedUpdates: [] });
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        await page.getByTestId('update-button').waitFor();
+        assert.equal(await page.getByTestId('update-now').count(), 0);
+      } finally {
+        s.db.updateStack('stack-03', { tier: before.tier, pendingUpdate: major, failedUpdates: before.failedUpdates ?? [] });
+        await context.close();
+      }
+      assert.deepEqual(errors, []);
+    });
+
+    it('0.2.2: a floating tag offers the switch to its version tag, and says why when there is none', async () => {
+      const { page, context, errors } = await openPage(browser, s, w);
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-03');
+        let answer: object = { reason: 'No version tag in the registry holds exactly the image that runs now.' };
+        const sent: Array<{ tag?: string }> = [];
+        await page.route('**/api/stacks/stack-03/version-tag*', async (route) => {
+          if (route.request().method() === 'GET') return route.fulfill({ json: answer });
+          sent.push(route.request().postDataJSON() as { tag?: string });
+          return route.fulfill({ json: { ok: true, message: 'Switched for the test' } });
+        });
+        const button = page.getByTestId('switch-version-tag').first();
+        await button.click();
+        await page.getByText('No version tag in the registry').first().waitFor();
+        answer = { tag: '16.4' };
+        await button.click();
+        const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ hasText: 'the app itself does not change' }).last();
+        await dialog.waitFor();
+        assert.equal(sent.length, 0);
+        await shot(page, 'version-tag-confirm', w);
+        await dialog.getByRole('button', { name: 'Switch to 16.4', exact: true }).click();
+        await page.getByText('Switched for the test').first().waitFor();
+        assert.deepEqual(sent.map((x) => x.tag), ['16.4']);
+        await button.scrollIntoViewIfNeeded();
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('version-tag', v)), []);
+        assert.equal(await sidewaysOverflow(page), 0);
+        await shot(page, 'version-tag', w);
+      } finally {
+        await context.close();
+      }
+      assert.deepEqual(errors, []);
     });
 
     it('U02: watch-only shows its banner and the startup check, asks before acting, and Settings turns it on again', async () => {

@@ -21,7 +21,7 @@ import { type ImageDigests, repoDigestsOf, resolveStackComposePath } from '../co
 import type { OperationLockManager } from '../locks.js';
 import { type ComposeConfig, type ComposeMount, REHEARSAL_LABEL, REHEARSAL_PREFIX, buildCopyDefinition, forbiddenSource } from './copy-def.js';
 import { type DockerRun, inContainerTimeout, measure, runSteps, scanDumpFile } from './helper.js';
-import { type LiveMount, type MountPlan, type ServiceFacts, checkLoad, planMounts, tableCountCommand } from './mounts.js';
+import { type LiveMount, type MountPlan, type ServiceFacts, checkLoad, containerDbKind, planMounts, tableCountCommand } from './mounts.js';
 import { DEFAULT_SECRET_NAMES, type NetworkMode, SOCK_FILE, SOCK_SERVICE, addSockProxy, applyNetworkMode, envEntries, looksSecret } from './networks.js';
 import { sockRefusalNote } from './sock-proxy.js';
 import { type Decision, type ServiceRun, decide, summaryLines } from './pass-rule.js';
@@ -220,7 +220,7 @@ export async function makeSockDir(dir: string): Promise<void> {
 
 /** Why the rehearsal dir cannot be used, or null (spec § a8). */
 export async function checkRehearsalDir(dir: string, stacksDir = '', mountinfo?: string): Promise<string | null> {
-  if (!dir) return 'rehearsals are off: the rehearsal dir setting is empty';
+  if (!dir) return 'rehearsals are off: no rehearsal folder is set (Settings, Rehearsed updates)';
   if (!path.isAbsolute(dir)) return `rehearsal dir ${dir} is not an absolute path`;
   if (!existsSync(dir)) return `rehearsal dir ${dir} is not mounted into Quietus at the same path`;
   try {
@@ -568,7 +568,12 @@ export class RehearsalRunner {
     // A local build runs on its image ID: there is no repo to set a digest on, so refuse before anything starts.
     const local = recipe?.steps.find((x) => x.type === 'set-image' && oldImages[x.service]?.startsWith('sha256:'));
     if (local?.type === 'set-image') return refuse(`${local.service} runs a local build with no repo; a recipe cannot set its digest`);
-    const newImages = { ...oldImages, [req.service]: newDigest };
+    // As the live update does: every service on this very image moves with it, a database never.
+    const moves = (svc: string): boolean => {
+      const c = stack.containers.find((x) => x.serviceName === svc);
+      return svc === req.service || (oldImages[svc] === oldDigest && !!c && !containerDbKind(c));
+    };
+    const newImages = Object.fromEntries(Object.entries(oldImages).map(([s, d]) => [s, moves(s) ? newDigest : d]));
     empty.oldDigest = oldDigest;
     empty.newDigest = newDigest;
 

@@ -15,7 +15,7 @@ import { WorkQueueWorker } from '../src/server/queue.js';
 import { EventHub } from '../src/server/sse.js';
 import { StackUpdater } from '../src/server/updater.js';
 import { parseWatcherPayload } from '../src/server/watchers.js';
-import { INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate } from '../src/shared/failed-update.js';
+import { DOWNLOAD_RETRY_HOURS, INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate, isPassingDownloadError } from '../src/shared/failed-update.js';
 import type { BackupRecord, StackRecord } from '../src/shared/types.js';
 import { UnlockedFakeDocker } from './helpers/fake-docker.js';
 import { makeContainer } from './helpers/make-stack.js';
@@ -58,16 +58,16 @@ class CountingBackups extends BackupManager {
 
 /**
  * An auto-all stack (services web and worker) with a pending update of web to `tag`, retention 1, and Docker whose
- * `compose config` always fails. `escalationCalls` counts every enqueue (the queue itself folds repeats into one item).
+ * `compose config` always fails. Both run one image, so an update moves both (0.2.2), unless `workerImage` is another. `escalationCalls` counts every enqueue (the queue itself folds repeats into one item).
  */
-function setup(tag = '2.0.0', digest?: string) {
+function setup(tag = '2.0.0', digest?: string, workerImage = 'example/app:1.0.0') {
   const dir = fs.mkdtempSync(path.join(root, 'case-'));
   const stacksDir = path.join(dir, 'stacks');
-  const composePath = createStackOnDisk(stacksDir, 'app', 'services:\n  web:\n    image: example/app:1.0.0\n  worker:\n    image: example/app:1.0.0\n');
+  const composePath = createStackOnDisk(stacksDir, 'app', `services:\n  web:\n    image: example/app:1.0.0\n  worker:\n    image: ${workerImage}\n`);
   const db = new QuietusDB(path.join(dir, 'quietus.db'));
   db.upsertDiscoveredContainers([
     makeContainer({ name: 'app', stackName: 'app', serviceName: 'web', image: 'example/app:1.0.0', currentTag: '1.0.0', composeFile: composePath }),
-    makeContainer({ id: 'w1', name: 'app-worker', stackName: 'app', serviceName: 'worker', image: 'example/app:1.0.0', currentTag: '1.0.0', composeFile: composePath }),
+    makeContainer({ id: 'w1', name: 'app-worker', stackName: 'app', serviceName: 'worker', image: workerImage, currentTag: '1.0.0', composeFile: composePath }),
   ]);
   db.updateStack('app', { tier: 'auto-all', retentionCount: 1, pendingUpdate: pending(tag, digest) });
   const escalationCalls: string[] = [];
@@ -138,6 +138,45 @@ describe('A failed automatic update is tried once (R02)', () => {
     // The open escalation from 2.0.0 absorbs this one: enqueue keeps one active item per stack and kind.
     assert.equal(escalations().length, 1);
     assert.equal(failedOf(db)?.tag, '2.0.1');
+  });
+
+  it('0.2.2: a failed try whose log asks for a manual move is recorded so, and a newer version is not tried', async () => {
+    const { db, backups, stacksDir, locks, escalationCalls } = setup();
+    db.updateStack('app', { tags: ['blue-green'], startupGraceSec: 1 });
+    const docker = new UnlockedFakeDocker({
+      composeConfigValidate: async () => ((backups.tries += 1), { ok: true }),
+      pullImage: async () => 'pulled',
+      composeUp: async () => 'up',
+      serviceShape: async () => new Map(),
+      listContainers: async () => (db.getStack('app')?.containers ?? []).map((c) => ({ ...c, state: 'exited' as const, exitCode: 1 })),
+      getContainerLogs: async () => 'starting\nError: SQLite is no longer supported\nbye',
+    });
+    const updater = new StackUpdater(db, docker, backups, stacksDir, undefined, locks);
+    await updater.runDueWindowedUpdates();
+    assert.equal(failedOf(db)?.manualMove, 'Error: SQLite is no longer supported');
+    assert.match(escalationCalls[0] ?? '', /It needs a manual move first: Error: SQLite is no longer supported/);
+    const tries = backups.tries;
+    db.updateStack('app', { pendingUpdate: pending('2.0.1') });
+    await updater.runDueWindowedUpdates();
+    assert.equal(backups.tries, tries, 'a newer version was tried');
+  });
+
+  it('0.2.2: an update reads the ports of the running version first and waits for one of them', async () => {
+    const { db, backups, stacksDir, locks } = setup('2.0.0', undefined, 'example/worker:1.0.0');
+    db.updateStack('app', { tags: ['blue-green'], startupGraceSec: 1 });
+    let up = false;
+    let looks = 0;
+    const docker = new UnlockedFakeDocker({
+      composeConfigValidate: async () => ({ ok: true }),
+      pullImage: async () => 'pulled',
+      composeUp: async () => ((up = true), 'up'),
+      serviceShape: async () => new Map(),
+      listContainers: async () => (db.getStack('app')?.containers ?? []).map((c) => ({ ...c, state: 'running' as const, health: 'none' })),
+      listeningPorts: async () => (!up || ++looks > 1 ? [80] : []),
+    });
+    await new StackUpdater(db, docker, backups, stacksDir, undefined, locks).runDueWindowedUpdates();
+    assert.equal(looks, 2, 'the first look found the port closed, the second open');
+    assert.equal(failedOf(db), undefined);
   });
 
   it('a tick while the stack lock is held neither runs nor drops the pending update', async () => {
@@ -247,7 +286,7 @@ describe('A failed automatic update is tried once (R02)', () => {
   });
 
   it('P3: records are per service: worker pending the tag web failed is tried, and its success keeps web\'s record', async () => {
-    const { db, stacksDir, backups, updater } = setup();
+    const { db, stacksDir, backups, updater } = setup('2.0.0', undefined, 'example/worker:1.0.0');
     await updater.runDueWindowedUpdates();
     assert.equal(failedOf(db)?.tag, '2.0.0');
     db.updateStack('app', { pendingUpdate: pending('2.0.0', undefined, 'worker'), tags: ['blue-green'], startupGraceSec: 1 });
@@ -464,5 +503,84 @@ describe('r02b: WUD sync with two services on one floating tag, and interrupted 
     t.after(() => updater.stopWindowScheduler());
     t.mock.timers.tick(60_000);
     assert.equal(failedOf(db)?.message, INTERRUPTED_REPORTED, 'no tick at the 60 s interval');
+  });
+});
+
+describe('0.2.2: a download that failed for a passing reason is tried again', () => {
+  function rig(error: Error) {
+    const s = setup('2.0.0');
+    s.db.updateStack('app', { tags: ['blue-green'], startupGraceSec: 1 });
+    const state = { fails: true, pulls: 0 };
+    const docker = new UnlockedFakeDocker({
+      composeConfigValidate: async () => ({ ok: true }),
+      composeUp: async () => 'up',
+      serviceShape: async () => new Map(),
+      listContainers: async () => s.db.getStack('app')?.containers ?? [],
+      pullImage: async () => {
+        state.pulls += 1;
+        if (state.fails) throw error;
+        return 'pulled';
+      },
+    });
+    const updater = new StackUpdater(s.db, docker, s.backups, s.stacksDir, undefined, s.locks);
+    /** The wait is over: the record's retry time is in the past. */
+    const wait = () => s.db.updateStack('app', { failedUpdates: s.db.getStack('app')!.failedUpdates!.map((f) => ({ ...f, ...(f.retryAt ? { retryAt: new Date(0).toISOString() } : {}) })) });
+    return { ...s, updater, state, wait };
+  }
+  const busy = () => new Error('Command failed: docker pull example/app:2.0.0\ntoomanyrequests: You have reached your pull rate limit');
+
+  it('it waits an hour, asks nobody, then runs by itself and works', async () => {
+    const r = rig(busy());
+    await r.updater.runDueWindowedUpdates();
+    await r.updater.runDueWindowedUpdates();
+    assert.equal(r.state.pulls, 1, 'it did not wait');
+    assert.equal(r.escalations().length, 0);
+    const wait = Date.parse(failedOf(r.db)!.retryAt!) - Date.now();
+    assert.ok(wait > 59 * 60_000 && wait <= 60 * 60_000, `wait ${wait}`);
+    assert.match(failedOf(r.db)!.message, /Nothing was changed\. Quietus tries again in about 1 hour\.$/);
+    r.wait();
+    r.state.fails = false;
+    await r.updater.runDueWindowedUpdates();
+    assert.equal(r.state.pulls, 2);
+    assert.equal(failedOf(r.db), undefined);
+  });
+
+  it('after the last wait it is a failure like any other: one job, no more tries', async () => {
+    const r = rig(busy());
+    for (let i = 0; i < DOWNLOAD_RETRY_HOURS.length + 3; i++) {
+      await r.updater.runDueWindowedUpdates();
+      r.wait();
+    }
+    assert.equal(r.state.pulls, DOWNLOAD_RETRY_HOURS.length + 1);
+    assert.equal(failedOf(r.db)?.retryAt, undefined);
+    assert.equal(r.escalations().length, 1);
+  });
+
+  it('an image that is not there is final at once', async () => {
+    const r = rig(new Error('manifest for example/app:2.0.0 not found: manifest unknown'));
+    await r.updater.runDueWindowedUpdates();
+    r.wait();
+    await r.updater.runDueWindowedUpdates();
+    assert.equal(r.state.pulls, 1);
+    assert.equal(r.escalations().length, 1);
+  });
+
+  it("the owner's click says nothing was changed, and does not use up a try", async () => {
+    const r = rig(Object.assign(new Error('Command failed: docker pull example/app:2.0.0'), { killed: true }));
+    for (let i = 0; i < 6; i++) {
+      const res = await r.updater.executeUpdate(r.db.getStack('app')!, 'web', '2.0.0', undefined, { clicked: true });
+      assert.match(res.message, /Nothing was changed\.$/);
+    }
+    assert.equal(failedOf(r.db)?.tries, 0);
+  });
+
+  it('which errors pass', () => {
+    const ref = 'ghcr.io/x/app:1.429.503';
+    for (const m of ['received unexpected HTTP status: 503 Service Unavailable', 'net/http: TLS handshake timeout', 'dial tcp: lookup ghcr.io: no such host', 'read: connection reset by peer', 'unexpected EOF', 'context deadline exceeded']) {
+      assert.equal(isPassingDownloadError(m, ref), true, m);
+    }
+    for (const m of [`docker pull ${ref}: manifest unknown`, 'pull access denied, repository does not exist', 'no space left on device', 'no matching manifest for linux/amd64']) {
+      assert.equal(isPassingDownloadError(m, ref), false, m);
+    }
   });
 });

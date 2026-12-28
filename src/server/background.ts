@@ -30,6 +30,8 @@ export interface BackgroundDeps {
   refreshStatsCache: () => Promise<unknown>;
   syncWud: () => Promise<unknown>;
   checkFloatingTags: () => Promise<unknown>;
+  /** One automatic update briefing, when the owner switched them on and one is due. */
+  briefingTick: () => Promise<unknown>;
 }
 
 /**
@@ -52,7 +54,7 @@ export function schedulersOff(env: NodeJS.ProcessEnv = process.env): boolean {
  * label, and could be the running restore of another Quietus: only a default install removes those, as it always
  * did), no rehearsal or sandbox startup sweep, no health monitor (its discovery sync and its Docker event listener go with it: the stack list changes only on
  * POST /stacks/sync), no queue worker (a queued agent job stays pending), no backup or update-window scheduler, no
- * WUD sync, no floating-tag check, no stats refresh, no weekly digest. Unset, empty or `on`: all of it, as before (`off` is what
+ * WUD sync, no floating-tag check, no stats refresh, no weekly digest, no update briefing. Unset, empty or `on`: all of it, as before (`off` is what
  * `schedulersOff` read).
  */
 export async function startBackground(d: BackgroundDeps, off: boolean): Promise<void> {
@@ -94,6 +96,7 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   // C03: floating tags against their registries, hourly (HEAD requests; Docker Hub does not count them as pulls).
   setTimeout(() => void d.checkFloatingTags().catch(() => undefined), 30_000);
   setInterval(() => void d.checkFloatingTags().catch(() => undefined), 60 * 60_000);
+  setInterval(() => void d.briefingTick().catch((e: Error) => console.warn(`[quietus] update briefing: ${e.message}`)), 60 * 60_000);
   // U05: the weekly digest, when it is switched on and due.
   setInterval(() => void digestTick(d.db).catch((e: Error) => console.warn(`[quietus] weekly summary: ${e.message}`)), 60 * 60_000);
 }

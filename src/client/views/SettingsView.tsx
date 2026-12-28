@@ -289,6 +289,23 @@ export function SettingsView(props: {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
+          <div className="max-w-md space-y-1">
+            <label htmlFor="rehearsal-dir" className="text-xs font-medium">
+              Rehearsal folder (empty = rehearsals are off)
+            </label>
+            <Input
+              id="rehearsal-dir"
+              className="font-mono text-xs"
+              defaultValue={settings.rehearsalDir ?? ''}
+              placeholder="/srv/quietus-rehearsal"
+              onBlur={(e) => void onSave({ rehearsalDir: e.target.value.trim() })}
+            />
+            <SavedTick state={saved} field="rehearsalDir" />
+            <p className="text-[0.75rem] text-muted-foreground">
+              Copies are made here and removed afterwards. Use an empty folder on a disk with room, and mount it into the Quietus container at the same path:{' '}
+              <code className="break-all">- /srv/quietus-rehearsal:/srv/quietus-rehearsal</code>
+            </p>
+          </div>
           <div className="max-w-xs space-y-1">
             <label htmlFor="rehearsal-max-age" className="text-xs font-medium">
               Rehearsal counts for (hours)
@@ -355,6 +372,17 @@ export function SettingsView(props: {
             <SavedTick state={saved} field="costlyRecipePolicy" />
             <p className="text-[0.75rem] text-muted-foreground">Protected stacks always wait.</p>
           </fieldset>
+          <div className="flex items-start justify-between gap-3 rounded-md border border-border p-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium">Brief me before big updates</div>
+              <p className="text-xs text-muted-foreground">
+                When a new major version waits, an AI agent reads its release notes and open bug reports and says go, wait or move, and why. At most three a day; each
+                uses some of your AI plan. It is advice and holds nothing back.
+              </p>
+            </div>
+            <Switch aria-label="Brief me before big updates" checked={settings.briefBigUpdates === true} onCheckedChange={(checked) => void onSave({ briefBigUpdates: checked })} />
+            <SavedTick state={saved} field="briefBigUpdates" />
+          </div>
         </CardContent>
       </Card>
 

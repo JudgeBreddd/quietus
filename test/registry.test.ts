@@ -622,8 +622,18 @@ describe('C03 review fixes', () => {
     assert.deepEqual(d.getStack('float')!.pendingUpdate, wud('latest'));
   });
 
-  it('P3: pinned and agent-only stacks get no registry pending update (and lose a stale one); a held one keeps notifying', (t) => {
-    for (const tier of ['pinned', 'agent-only'] as const) {
+  it('0.2.2: agent-only keeps the registry pending update for the owner, and asks the agent once, with its digest', (t) => {
+    const d = db(t);
+    d.updateStack('float', { tier: 'agent-only' });
+    recordFloatingChecks(d, [check()], new Set());
+    recordFloatingChecks(d, [check()], new Set());
+    assert.equal(d.getStack('float')!.pendingUpdate?.digest, D2);
+    const jobs = d.listQueue().filter((q) => q.stackName === 'float');
+    assert.deepEqual(jobs.map((q) => [q.kind, q.payload.digest]), [['major-update', D2]]);
+  });
+
+  it('P3: a pinned stack gets no registry pending update (and loses a stale one); a held one keeps notifying', (t) => {
+    for (const tier of ['pinned'] as const) {
       const d = db(t);
       d.updateStack('float', { tier });
       recordFloatingChecks(d, [check()], new Set());
@@ -635,7 +645,7 @@ describe('C03 review fixes', () => {
       recordFloatingChecks(d, [check()], new Set());
       assert.equal(d.getStack('float')!.pendingUpdate?.watcher, 'wud', `${tier}: a watcher's pending update was touched`);
     }
-    for (const tier of ['auto-all', 'auto-minor', 'unassigned'] as const) {
+    for (const tier of ['auto-all', 'auto-minor', 'agent-only', 'unassigned'] as const) {
       const d = db(t);
       d.updateStack('float', { tier });
       recordFloatingChecks(d, [check()], new Set());

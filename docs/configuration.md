@@ -26,7 +26,7 @@ Most settings are in the app. These are the ones that live in the container's en
 
 ## Finding updates
 
-**Tags that move** (`latest`, `stable`, or a bare major such as `15`) are checked by Quietus every hour. Nothing else is needed.
+**Tags that move** (`latest`, `stable`, or a bare major such as `15`) are checked by Quietus every hour. Nothing else is needed. To follow versions by number instead, press **Switch to a version tag** on the stack page: Quietus finds the tag of the image that runs now, so the app itself does not change.
 
 **Version tags** (`1.25.3`) need a watcher to spot the next version. Quietus works with What's Up Docker, DIUN, or anything that can send a JSON webhook. The watcher only detects; Quietus does the update.
 

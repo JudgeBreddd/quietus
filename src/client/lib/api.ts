@@ -26,6 +26,12 @@ function idempotencyHeaders(): Record<string, string> {
   return { 'Idempotency-Key': key };
 }
 
+/** `force`: install it here and now, where the stack's policy would send it to the agent. */
+export interface UpdateOptions {
+  approvedRecipeId?: string;
+  force?: boolean;
+}
+
 /** C02: what a 409 confirm-name names: the protected stack and the guard action (src/server/guard.ts). */
 export type ConfirmNameRequest = { stack: string; action: string; step?: number; of?: number };
 let askConfirmName: ((req: ConfirmNameRequest) => Promise<string | null>) | null = null;
@@ -129,6 +135,12 @@ export const api = {
   stackBackups: (name: string) => apiFetch<{ backups: BackupRecord[] }>(`/api/stacks/${encodeURIComponent(name)}/backups`),
   triggerBackup: (name: string) =>
     apiFetch<{ ok: boolean; backup: BackupRecord | null }>(`/api/stacks/${encodeURIComponent(name)}/backup`, { method: 'POST' }),
+  briefUpdate: (name: string, serviceName: string) =>
+    apiFetch<{ ok: boolean }>(`/api/stacks/${encodeURIComponent(name)}/briefing`, { method: 'POST', body: JSON.stringify({ serviceName }) }),
+  skipUpdate: (name: string, input: { serviceName: string; newTag: string; reason: string; reviewOn: string }) =>
+    apiFetch<{ ok: boolean; message: string }>(`/api/stacks/${encodeURIComponent(name)}/skip`, { method: 'POST', body: JSON.stringify(input) }),
+  endSkip: (name: string, serviceName: string, newTag: string) =>
+    apiFetch<{ ok: boolean; message: string }>(`/api/stacks/${encodeURIComponent(name)}/skip/end`, { method: 'POST', body: JSON.stringify({ serviceName, newTag }) }),
   clearStackHold: (name: string, start = false) =>
     apiFetch<{ ok: boolean; output?: string }>(`/api/stacks/${encodeURIComponent(name)}/hold/clear`, { method: 'POST', body: JSON.stringify({ start }) }),
   restoreBackup: (name: string, backupId: string) =>
@@ -162,11 +174,15 @@ export const api = {
     ),
   stats: () => apiFetch<{ stats: FleetStatsSnapshot }>('/api/stats'),
   refreshStats: () => apiFetch<{ ok: boolean; stats: FleetStatsSnapshot }>('/api/stats/refresh', { method: 'POST' }),
-  triggerUpdate: (name: string, serviceName?: string, newTag?: string, approvedRecipeId?: string) =>
+  triggerUpdate: (name: string, serviceName?: string, newTag?: string, opts: UpdateOptions = {}) =>
     apiFetch<{ ok: boolean; message: string }>(`/api/stacks/${encodeURIComponent(name)}/update`, {
       method: 'POST',
-      body: JSON.stringify({ serviceName, newTag, approvedRecipeId }),
+      body: JSON.stringify({ serviceName, newTag, ...opts }),
     }),
+  versionTag: (name: string, service: string) =>
+    apiFetch<{ tag?: string; reason?: string }>(`/api/stacks/${encodeURIComponent(name)}/version-tag?service=${encodeURIComponent(service)}`),
+  switchToVersionTag: (name: string, serviceName: string, tag: string) =>
+    apiFetch<{ ok: boolean; message: string }>(`/api/stacks/${encodeURIComponent(name)}/version-tag`, { method: 'POST', body: JSON.stringify({ serviceName, tag }) }),
   queue: () => apiFetch<QueueResponse>('/api/queue'),
   enqueue: (stackName: string, kind: QueueItem['kind'], summary: string) =>
     apiFetch<{ ok: boolean; item: QueueItem }>('/api/queue', {

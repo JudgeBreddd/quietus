@@ -4,6 +4,7 @@
  * overlapping UI/API/agent operations from racing on the same stack or host resource.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { StackActivity } from '../shared/types.js';
 
 export class OperationConflictError extends Error {
   readonly status = 409 as const;
@@ -19,6 +20,8 @@ export class OperationConflictError extends Error {
 interface StackHold {
   op: string;
   startedAt: number;
+  step?: string;
+  stopped?: string[];
 }
 
 export class OperationLockManager {
@@ -26,6 +29,32 @@ export class OperationLockManager {
   private readonly globalLocks = new Map<string, { op: string; startedAt: number }>();
   /** The stack holds the current async call chain took (withStackLock), so a held lock is not taken again (no self-409). */
   private readonly held = new AsyncLocalStorage<ReadonlySet<StackHold>>();
+
+  /** 0.2.2: told when an operation starts, moves to its next step and ends, so an open page follows it without a refresh. */
+  onChange: ((stackName: string, change: { ended: boolean; stopped: string[] }) => void) | null = null;
+
+  private changed(stackName: string, hold: StackHold, ended: boolean): void {
+    try {
+      this.onChange?.(stackName, { ended, stopped: hold.stopped ?? [] });
+    } catch (err) {
+      console.error(`[quietus] telling the page about ${stackName} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** What runs on the stack now, for the page; null when nothing does. */
+  activity(stackName: string): StackActivity | null {
+    const h = this.stackLocks.get(stackName);
+    if (!h) return null;
+    return { op: h.op, startedAt: new Date(h.startedAt).toISOString(), ...(h.step ? { step: h.step } : {}), ...(h.stopped ? { stopped: h.stopped } : {}) };
+  }
+
+  /** The running operation says where it is, and which containers it stopped itself. Nothing when no operation holds the stack. */
+  note(stackName: string, said: { step?: string; stopped?: string[] }): void {
+    const h = this.stackLocks.get(stackName);
+    if (!h) return;
+    Object.assign(h, said);
+    this.changed(stackName, h, false);
+  }
 
   isStackLocked(stackName: string): string | null {
     return this.stackLocks.get(stackName)?.op ?? null;
@@ -51,10 +80,12 @@ export class OperationLockManager {
     }
     const hold: StackHold = { op, startedAt: Date.now() };
     this.stackLocks.set(stackName, hold);
+    this.changed(stackName, hold, false);
     try {
       return await this.held.run(new Set([...(this.held.getStore() ?? []), hold]), fn);
     } finally {
       this.stackLocks.delete(stackName);
+      this.changed(stackName, hold, true);
     }
   }
 

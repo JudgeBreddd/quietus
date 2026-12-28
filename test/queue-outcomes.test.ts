@@ -12,6 +12,7 @@ import type { Exec } from '../src/server/sandbox.js';
 import { OperationLockManager } from '../src/server/locks.js';
 import { EventHub } from '../src/server/sse.js';
 import { StackUpdater } from '../src/server/updater.js';
+import { isFailedUpdate } from '../src/shared/failed-update.js';
 import type { ContainerRecord, ProviderEntry, QueueItemKind } from '../src/shared/types.js';
 import { FakeDocker } from './helpers/fake-docker.js';
 import { makeContainer } from './helpers/make-stack.js';
@@ -125,6 +126,18 @@ describe('agent job outcomes (R10)', () => {
     assert.match(quietusLog?.summary ?? '', /config format changed/);
     assert.ok(!logsFor(r, item.id).some((l) => l.outcome === 'updated'), 'nothing claims "updated"');
     assert.equal(r.db.getStack('blog')?.pendingUpdate?.newTag, '2.0', 'the pending update is still shown');
+  });
+
+  it('0.2.2: an agent that says the data must be moved by hand is remembered, for newer versions too', async (t) => {
+    const r = rig(t);
+    const item = enqueue(r, 'major-update', { ...pending });
+    r.onRun = async (q) => void r.db.addWorkLog({ queueId: q, stackName: 'blog', actor: 'agent', provider: 'claude/m', outcome: 'escalated', summary: '2.x needs PostgreSQL and a manual data export/import. Tried 2.0, it refused to start.', details: null });
+    await r.worker.tick();
+    assert.equal(status(r, item.id), 'escalated');
+    const stack = r.db.getStack('blog')!;
+    assert.equal(stack.failedUpdates?.[0]?.manualMove, '2.x needs PostgreSQL and a manual data export/import.');
+    assert.equal(isFailedUpdate(stack, { serviceName: 'web', tag: '2.1' }), true);
+    assert.equal(isFailedUpdate(stack, { serviceName: 'web', tag: '1.26' }), false);
   });
 
   it('a major update counts as updated only when the stack runs the target tag', async (t) => {

@@ -402,9 +402,10 @@ describe('C03: a registry pending update with no digest is never applied', () =>
       const a = (src.match(/applyUpdate\b/g) ?? []).length;
       if (a) applies[rel] = a;
     }
-    // app.ts: the watcher webhook, the WUD API sync, the owner's Update click; updater.ts: its definition and the
+    // app.ts: the watcher webhook, the WUD API sync, the owner's Update click, the switch from a floating tag to
+    // the version tag of the same image (version-tag.test.ts); updater.ts: its definition and the
     // window scheduler; agent-api.ts: stack.update, the waiting update only (v021-stack-tools.test.ts).
-    assert.deepEqual(calls, { [path.join('server', 'agent-api.ts')]: 1, [path.join('server', 'app.ts')]: 3, [path.join('server', 'updater.ts')]: 2 });
+    assert.deepEqual(calls, { [path.join('server', 'agent-api.ts')]: 1, [path.join('server', 'app.ts')]: 4, [path.join('server', 'updater.ts')]: 2 });
     // applyUpdate (the pull and recreate): its definition, the call in executeUpdate, and C04's ladder, which only
     // executeUpdate calls (after the digest rule above), so the choke point stays one.
     assert.deepEqual(applies, { [path.join('server', 'updater.ts')]: 3 });

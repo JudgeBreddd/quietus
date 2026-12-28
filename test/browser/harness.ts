@@ -8,6 +8,7 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
 import { cachedChromium } from '../../scripts/chromium-path.mjs';
+import type { SandboxRunner } from '../../src/server/agent-session.js';
 import { createApp } from '../../src/server/app.js';
 import { hashPassword } from '../../src/server/auth.js';
 import { BackupManager } from '../../src/server/backups.js';
@@ -53,11 +54,15 @@ export interface Seeded {
   url: string;
   db: QuietusDB;
   docker: FakeDocker;
+  /** The locks the app and its updater share, so a test can hold a stack as a running operation does. */
+  locks: OperationLockManager;
   dir: string;
   /** Every request path the browser made to this server, in order (set by the harness's server wrapper). */
   requests: string[];
   /** Where each phone alert was sent; the push company is a stand-in that takes them all. */
   pushed: string[];
+  /** Answers the update briefing that is running. */
+  briefing: { answer: (stdout: string) => void };
   /** A session cookie for the admin, so a test can start logged in. */
   sessionToken: string;
   close(): Promise<void>;
@@ -104,9 +109,9 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     ...opts.docker,
   });
   const backups = new BackupManager(db, docker, cfg.backupsDir);
-  const updater = new StackUpdater(db, docker, backups, cfg.stacksDir);
-  const events = new EventHub();
   const locks = new OperationLockManager();
+  const updater = new StackUpdater(db, docker, backups, cfg.stacksDir, undefined, locks);
+  const events = new EventHub();
   const idempotency = new IdempotencyCache();
   const worker = new WorkQueueWorker(db, docker, updater, events, cfg.publicUrl, cfg.publicUrl);
   // The same broadcast the real server wires (index.ts), so a state event reaches the browser as it would in production.
@@ -129,9 +134,15 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     },
     owner: 'browser-test',
   });
+  // An update briefing's agent: it answers when the test says so.
+  const briefing: Seeded['briefing'] = { answer: () => undefined };
+  const briefingSandbox: SandboxRunner = async () => ({
+    ok: true, providerId: 'claude/test', sessionId: 'briefing', stderr: '', providerError: false,
+    stdout: await new Promise<string>((resolve) => (briefing.answer = resolve)),
+  });
   const pushed: string[] = [];
   const push = { fetch: async (url: string | URL | Request) => (pushed.push(String(url)), new Response(null, { status: 201 })), sleep: async () => undefined };
-  const app = createApp({ push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, clientDist: buildClient() });
+  const app = createApp({ push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, briefingSandbox, clientDist: buildClient() });
 
   let sessionToken = '';
   if (!opts.firstRun) {
@@ -155,9 +166,11 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     url,
     db,
     docker,
+    locks,
     dir,
     requests,
     pushed,
+    briefing,
     sessionToken,
     close: async () => {
       if ('closeAllConnections' in server) server.closeAllConnections();

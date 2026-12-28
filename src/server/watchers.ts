@@ -187,11 +187,19 @@ export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEven
   }
 }
 
+export interface WudReport {
+  updates: NormalizedWatcherEvent[];
+  /** Containers WUD could not check (its registry call failed): it does not know, which is not "up to date". */
+  unchecked: Set<string>;
+  /** WUD lists no container at all: it has not scanned yet. */
+  empty: boolean;
+}
+
 /**
  * Pulls live container update status directly from WUD's REST API (GET /api/containers)
  * so Quietus can populate Current -> Latest tags immediately on demand.
  */
-export async function fetchWudUpdates(wudApiUrl: string, floating: readonly string[] = DEFAULT_FLOATING_TAGS): Promise<NormalizedWatcherEvent[]> {
+export async function fetchWudUpdates(wudApiUrl: string, floating: readonly string[] = DEFAULT_FLOATING_TAGS): Promise<WudReport> {
   const parsed = new URL(wudApiUrl.trim());
   // Credentials in the URL still work; without them, QUIETUS_WUD_USERNAME and QUIETUS_WUD_PASSWORD from the environment
   // (the stack's .env), so the password is not kept in the settings.
@@ -229,13 +237,15 @@ export async function fetchWudUpdates(wudApiUrl: string, floating: readonly stri
     throw new Error(`WUD API ${cleanBase}/api/containers returned HTTP ${res.status}`);
   }
   const rows = (await res.json()) as Array<Record<string, unknown>>;
-  const events: NormalizedWatcherEvent[] = [];
+  const updates: NormalizedWatcherEvent[] = [];
+  const unchecked = new Set<string>();
   for (const row of rows) {
-    if (!row.updateAvailable) continue;
     const ev = parseWatcherPayload('wud', row, floating);
-    if (ev) events.push(ev);
+    if (!ev) continue;
+    if (row.updateAvailable) updates.push(ev);
+    else if (row.error) unchecked.add(ev.containerName);
   }
-  return events;
+  return { updates, unchecked, empty: rows.length === 0 };
 }
 
 export interface ReleaseNotesPreview {
@@ -247,6 +257,24 @@ export interface ReleaseNotesPreview {
   body: string;
 }
 
+/** Images that name no source repository themselves, and where their releases are. */
+const KNOWN_REPOS: Record<string, string> = {
+  redis: 'redis/redis',
+  nextcloud: 'nextcloud-releases/server',
+  'valkey/valkey': 'valkey-io/valkey',
+  'jc21/nginx-proxy-manager': 'NginxProxyManager/nginx-proxy-manager',
+};
+
+/** The GitHub owner/repo of an image: its source label, else a ghcr.io name, else the few known ones. Null when unknown. */
+export function githubRepo(image: string, ociSourceUrl?: string): string | null {
+  const m = ociSourceUrl?.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+  if (m?.[1]) return m[1].replace(/\.git$/, '');
+  const clean = image.split('@sha256:')[0] ?? image;
+  const noTag = clean.lastIndexOf(':') > clean.lastIndexOf('/') ? clean.slice(0, clean.lastIndexOf(':')) : clean;
+  const ghcr = noTag.match(/^ghcr\.io\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+  return ghcr?.[1] ?? KNOWN_REPOS[noTag.replace(/^docker\.io\//, '').replace(/^library\//, '')] ?? null;
+}
+
 /**
  * Resolves a GitHub owner/repo from a container's OCI source label or image ref (e.g. ghcr.io/owner/repo)
  * and fetches the release notes for the pending tag (or latest release), flagging breaking-change keywords.
@@ -256,17 +284,7 @@ export async function fetchReleaseNotesPreview(
   targetTag: string,
   ociSourceUrl?: string,
 ): Promise<ReleaseNotesPreview> {
-  let repoSlug: string | null = null;
-  if (ociSourceUrl) {
-    const m = ociSourceUrl.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
-    if (m?.[1]) repoSlug = m[1].replace(/\.git$/, '');
-  }
-  if (!repoSlug) {
-    const clean = image.split('@sha256:')[0] ?? image;
-    const noTag = clean.lastIndexOf(':') > clean.lastIndexOf('/') ? clean.slice(0, clean.lastIndexOf(':')) : clean;
-    const ghcrMatch = noTag.match(/^ghcr\.io\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
-    if (ghcrMatch?.[1]) repoSlug = ghcrMatch[1];
-  }
+  const repoSlug = githubRepo(image, ociSourceUrl);
   if (!repoSlug) {
     return {
       repo: null,

@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate, type UpdateTarget } from '../shared/failed-update.js';
+import { activeSkip, withoutApplied } from './skips.js';
+import { manualMoveFor, manualMoveLine, moveCovers } from '../shared/manual-move.js';
+import { DOWNLOAD_RETRY_HOURS, findFailedUpdate, heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate, isPassingDownloadError, type UpdateTarget } from '../shared/failed-update.js';
 import { type Attempt, DEFAULT_LADDER_STOP_PATTERNS, runLadder } from './apply.js';
 import { compareData, type DataCheck } from './data-check.js';
 import { guardStack } from './guard.js';
 import { holdSentence } from '../shared/recipe-hold.js';
-import type { ContainerRecord, PendingUpdate, RecipeWayOut, StackRecord } from '../shared/types.js';
+import type { ContainerRecord, FailedUpdate, PendingUpdate, RecipeWayOut, StackRecord } from '../shared/types.js';
 import { type BackupManager, detectBackupDriver, pinRestartPolicy } from './backups.js';
 import { ComposeNotStartedError, type ComposeTarget, composeArgs, RecipeUpRefusedError, stackComposeTarget, UPDATER_UP, updaterUp } from './compose-args.js';
 import { backUpOnce, type ComposeEditResult, discardComposeEdit, editServiceImageTagChecked, ImageTagNotEditableError, readJailedStackFile, repoKey, resolveJailedStackFile, resolveStackComposePath, restoreComposeBackup, restoreComposeEdit, setServiceEnv, writeJailedStackFile } from './compose.js';
@@ -18,7 +20,7 @@ import { redactSecrets } from './redact.js';
 import { isFloatingTag, noContainerReason, registryUpdateHeld } from './registry.js';
 import { diffServiceShapes, RedeployDriftError, type ServiceShapes } from './redeploy-guard.js';
 import { composeReads } from './rehearsal/recipe-copy.js';
-import { containerDbKind } from './rehearsal/mounts.js';
+import { containerDbKind, imageDbKind } from './rehearsal/mounts.js';
 import { bare, type CostlyRecipePolicy, liveUnsupported, namedServices, type Recipe, recipeEnvNames, recipeSecrets, type RecipeStore, type ReplayDeps, replay, replayGate, staleReason } from './rehearsal/recipe.js';
 import { redact } from './rehearsal/runner.js';
 import { runShadowDryRun, type ShadowDryRunResult } from './shadow.js';
@@ -51,15 +53,22 @@ export interface UpdateExecutionResult {
    * put the files back): no backup, no container touched, nothing rolled back. rolledBack stays false (no rollback ran).
    */
   untouched?: boolean;
+  /** 0.2.2: only the download failed, for a reason that passes (rate limit, timeout, registry down); no container was touched. */
+  passing?: boolean;
+  /** Set with `passing` while tries are left: Quietus may try again by itself from this time. */
+  retryAt?: string;
+  /** 0.2.2: the other services on the same image that this update moved (or tried to move) with it. */
+  movedToo?: string[];
 }
 
 /**
  * C04 review P1-1: the one place a failed update queues its health-fix item (the scheduler, the watcher webhook, the
  * WUD sync). Nothing is queued for a recipe hold, after the ladder's alert, or after applyUpdate's own escalation:
- * the agent queue would escalate a second time, or run an agent on a stack that is healthy on the old version.
+ * the agent queue would escalate a second time, or run an agent on a stack that is healthy on the old version. Nor for a
+ * download Quietus tries again later.
  */
 export function enqueueUpdateFix(db: Pick<QuietusDB, 'enqueue'>, res: UpdateExecutionResult, item: Parameters<QuietusDB['enqueue']>[0]): void {
-  if (res.ok || res.held || res.alerted || res.escalated) return;
+  if (res.ok || res.held || res.alerted || res.escalated || res.retryAt) return;
   db.enqueue(item);
 }
 
@@ -533,7 +542,8 @@ export class StackUpdater {
         if (!guardStack(stack, 'auto-update', 'scheduler').ok) continue;
         const win = isWithinUpdateWindow(stack.tags, now);
         if (!win.allowed) continue;
-        // R02: a tag that already failed is never tried again automatically (a newer tag or a manual update is the retry).
+        // R02: a tag that already failed is never tried again automatically (a newer tag or a manual update is the retry),
+        // except a download that failed for a passing reason, once its wait is over.
         if (isFailedUpdate(stack, { serviceName: pending.serviceName, tag: pending.newTag, digest: pending.digest })) continue;
 
         let res: UpdateExecutionResult;
@@ -607,6 +617,14 @@ export class StackUpdater {
       }
     }
     const target: UpdateTarget = { serviceName, tag: newTag, digest };
+    // What moves with this service must be free to move: its owner's skip or a data move by hand counts here too.
+    const mates = await this.mates(stack, serviceName);
+    const blocked = this.mateBlock(stack.name, target, mates, req.clicked === true);
+    if (blocked) {
+      if (!req.clicked) this.noteHeld(stack, serviceName, blocked);
+      this.setRecipeHold(stack.name, serviceName, { reason: blocked, wayOut: [] });
+      return { ok: false, rolledBack: false, backupId: null, message: blocked, held: blocked };
+    }
     const plan = await this.recipePlan(stack, serviceName, digest, req.clicked === true, req.approvedRecipeId);
     if (plan && 'hold' in plan) {
       // C01-ui P3-6: the reason and its way out, said once (the UI's hold line is the same sentence).
@@ -642,27 +660,56 @@ export class StackUpdater {
     if (plan && 'applied' in plan) {
       this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'info', summary: `Update of ${serviceName}: ${plan.applied}`, details: null });
     }
-    this.setFailedUpdate(stack.name, target, INTERRUPTED);
+    // 0.2.2: a download that failed for a passing reason is tried again by itself, a few times. A click is not counted.
+    const tries = (findFailedUpdate(this.db.getStack(stack.name) ?? stack, target)?.tries ?? 0) + (req.clicked ? 0 : 1);
+    const waitHours = DOWNLOAD_RETRY_HOURS[Math.max(tries - 1, 0)];
+    // What moves with it is recorded with it: cut off or thrown, its own row must not start the same update again.
+    const matesBefore = (this.db.getStack(stack.name)?.failedUpdates ?? []).filter((f) => mates.includes(f.serviceName));
+    for (const s of [serviceName, ...mates]) this.setFailedUpdate(stack.name, { ...target, serviceName: s }, INTERRUPTED);
     let res: UpdateExecutionResult;
+    // What moved with it shares the outcome: a failed version is not tried again through the other service's row.
+    const others = (): UpdateTarget[] => (res.movedToo ?? []).map((s) => ({ ...target, serviceName: s }));
     try {
       const replays = plan && 'recipe' in plan ? plan : undefined;
       // C04: an unattended update that replays a rehearsed recipe climbs the failure ladder; an owner click is one try.
-      res = replays && !req.clicked ? await this.ladder(stack, serviceName, newTag, digest, replays) : await this.applyUpdate(stack, serviceName, newTag, digest, replays);
+      res = replays && !req.clicked ? await this.ladder(stack, serviceName, newTag, digest, replays, waitHours !== undefined) : await this.applyUpdate(stack, serviceName, newTag, digest, replays);
       // R33: outside the ladder (whose alert appends it) the failure itself names what the restored backup did not hold:
       // this message is the failed-update record, the click's answer and the queued fix's summary.
       if (!res.alerted && res.skippedNote && !(replays && !req.clicked)) res = { ...res, message: `${res.message}. Backup: ${res.skippedNote}.` };
     } catch (err) {
-      await this.recordFailedUpdate(stack, target, err instanceof Error ? err.message : String(err));
+      const said = err instanceof Error ? err.message : String(err);
+      for (const s of mates) this.setFailedUpdate(stack.name, { ...target, serviceName: s }, said);
+      await this.recordFailedUpdate(stack, target, said);
       throw err;
+    }
+    // One that did not move after all keeps the records it had.
+    const stayed = mates.filter((s) => !res.movedToo?.includes(s));
+    if (stayed.length) {
+      const now = this.db.getStack(stack.name)?.failedUpdates ?? [];
+      this.db.updateStack(stack.name, { failedUpdates: [...now.filter((f) => !stayed.includes(f.serviceName)), ...matesBefore.filter((f) => stayed.includes(f.serviceName))] });
     }
     if (res.ok) {
       try {
-        this.setFailedUpdate(stack.name, target, null);
+        for (const t of [target, ...others()]) this.setFailedUpdate(stack.name, t, null);
       } catch (err) {
         // The update is live and healthy; only its record could not be cleared (it stays 'interrupted').
         console.error(`[quietus] ${stack.name}: clearing the update record of ${serviceName} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
-    } else await this.recordFailedUpdate(stack, target, res.message);
+    } else if (res.passing && waitHours !== undefined) {
+      const inTime = `about ${waitHours} hour${waitHours === 1 ? '' : 's'}`;
+      const said = `${res.message.trim().replace(/\.$/, '')}. Nothing was changed.`;
+      res = { ...res, message: req.clicked ? said : `${said} Quietus tries again in ${inTime}.`, retryAt: new Date(Date.now() + waitHours * 3600_000).toISOString() };
+      for (const t of [target, ...others()]) this.setFailedUpdate(stack.name, t, res.message, { retryAt: res.retryAt, tries });
+      // A click's failure is logged by the route; an automatic one is only said here.
+      if (!req.clicked) {
+        this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'info', summary: `Could not download ${serviceName} ${newTag}; nothing was changed. Quietus tries again in ${inTime}.`, details: res.message });
+      }
+    } else {
+      const move = manualMoveLine(res.logTail ?? '');
+      if (move) res = { ...res, message: `${res.message.trim().replace(/\.$/, '')}. It needs a manual move first: ${move}` };
+      for (const t of others()) this.setFailedUpdate(stack.name, t, res.message, move ? { manualMove: move } : {});
+      await this.recordFailedUpdate(stack, target, res.message, move);
+    }
     return res;
   }
 
@@ -671,7 +718,7 @@ export class StackUpdater {
    * checked here: the old version healthy, and when a backup was restored, the data counts equal to before the backup.
    * The agent (C05) is not wired yet. Returns the last try's result; executeUpdate records a failure (R02) as before.
    */
-  private async ladder(stack: StackRecord, serviceName: string, newTag: string, digest: string | undefined, plan: { recipe: Recipe; notice: string | null; secrets: string[] }): Promise<UpdateExecutionResult> {
+  private async ladder(stack: StackRecord, serviceName: string, newTag: string, digest: string | undefined, plan: { recipe: Recipe; notice: string | null; secrets: string[] }, retriesDownload = false): Promise<UpdateExecutionResult> {
     const subject = `${stack.name}/${serviceName} to ${newTag}`;
     const fresh = () => this.db.getStack(stack.name) ?? stack;
     const note = (summary: string, details: string | null = null) =>
@@ -727,6 +774,7 @@ export class StackUpdater {
       const a: Attempt = { ok: false, message: res.message, logTail: res.logTail ?? '', restoreHealthy: res.rolledBack };
       // c04-ui round 2 P2: nothing was changed, so nothing to hold or restore; the ladder ends with "nothing was changed".
       if (res.untouched) return { ...a, restoreHealthy: true, untouched: true };
+      if (res.passing && retriesDownload) return { ...a, restoreHealthy: true, later: true };
       // Not rolled back: the restore failed (applyUpdate held the stack and escalated: P3-7) or did not put everything back.
       if (!res.rolledBack) return res.escalated ? { ...a, alerted: true } : { ...a, message: a.message + holdBroken(a.message, false) };
       if (!(await this.waitForHealthy(fresh(), serviceName, grace))) return { ...a, restoreHealthy: false, message: a.message + holdBroken(a.message, true) };
@@ -797,15 +845,57 @@ export class StackUpdater {
     this.db.updateStack(stackName, { pendingUpdate: next });
   }
 
-  /** Replaces this service's failed-update record (null removes it), leaving other services' records alone. */
-  private setFailedUpdate(stackName: string, target: UpdateTarget, message: string | null): void {
-    const others = (this.db.getStack(stackName)?.failedUpdates ?? []).filter((f) => f.serviceName !== target.serviceName);
-    const mine = message === null ? [] : [{ serviceName: target.serviceName, tag: target.tag, ...(target.digest ? { digest: target.digest } : {}), failedAt: new Date().toISOString(), message }];
+  /**
+   * Replaces this service's failed-update record (null removes it), leaving other services' records alone. A manual move
+   * stays until an update it stands before has worked: a fix of the old line, or a try of a newer version, does not end it.
+   */
+  private setFailedUpdate(stackName: string, target: UpdateTarget, message: string | null, more: Pick<FailedUpdate, 'retryAt' | 'tries' | 'manualMove'> = {}): void {
+    const all = this.db.getStack(stackName)?.failedUpdates ?? [];
+    const others = all.filter((f) => f.serviceName !== target.serviceName || (f.manualMove && !(message === null ? moveCovers(f, target.serviceName, target.tag) : f.tag === target.tag)));
+    const move = all.find((f) => f.serviceName === target.serviceName && f.tag === target.tag)?.manualMove;
+    const mine = message === null ? [] : [{ serviceName: target.serviceName, tag: target.tag, ...(target.digest ? { digest: target.digest } : {}), failedAt: new Date().toISOString(), message, ...(move ? { manualMove: move } : {}), ...more }];
     this.db.updateStack(stackName, { failedUpdates: [...others, ...mine] });
   }
 
-  private async recordFailedUpdate(stack: StackRecord, target: UpdateTarget, message: string): Promise<void> {
-    this.setFailedUpdate(stack.name, target, message);
+  /** An agent's report on an update it did not make: when it says the data has to be moved by hand, that is kept like a failed try. */
+  noteManualMove(stackName: string, target: UpdateTarget, report: string): void {
+    const move = manualMoveLine(report);
+    const stack = this.db.getStack(stackName);
+    if (!move || !stack) return;
+    this.setFailedUpdate(stackName, target, findFailedUpdate(stack, target)?.message ?? `Not installed: ${move}`, { manualMove: move });
+  }
+
+  /** A worker or a one-time migration on the app's own image belongs to the same version. A database keeps its own (its data decides), and so does a service with its own recipe. */
+  private movesAlong(stack: StackRecord, serviceName: string, image: string): boolean {
+    return !imageDbKind(image) && !stack.containers.some((c) => c.serviceName === serviceName && containerDbKind(c)) && !this.recipes?.store.forService(stack.name, serviceName);
+  }
+
+  /** The services an update of this one moves with it, read from the compose files before anything is written. */
+  private async mates(stack: StackRecord, serviceName: string): Promise<string[]> {
+    if (!stack.containers.some((c) => c.serviceName !== serviceName)) return [];
+    const composePath = resolveStackComposePath(this.stacksDir, stack.name, stack.composeFile, stack.composeOverride);
+    if (!composePath) return [];
+    // Unreadable: the edit asks Compose again and refuses by itself.
+    const images = await this.docker.composeServiceImages(stackComposeTarget(this.stacksDir, stack, composePath)).catch((): Record<string, string> => ({}));
+    return Object.keys(images).filter((s) => s !== serviceName && images[s] === images[serviceName] && this.movesAlong(stack, s, images[s]!));
+  }
+
+  /** Why a service on the same image may not move to this tag, if one may not. The owner's click on a service that waits for the same manual move goes on: that click is the way to say the data was moved. */
+  private mateBlock(stackName: string, target: UpdateTarget, mates: string[], clicked: boolean): string | null {
+    const stack = this.db.getStack(stackName);
+    if (!stack) return null;
+    const ownMove = clicked && manualMoveFor(stack, target.serviceName, target.tag);
+    for (const s of mates) {
+      const along = `${s} runs the same image, so it moves to ${target.tag} together with ${target.serviceName}`;
+      if (activeSkip(stack, s, target.tag)) return `${along}, and that version is skipped for ${s}. Offer it again there first`;
+      const move = ownMove ? undefined : manualMoveFor(stack, s, target.tag);
+      if (move) return `${along}, and ${s} needs a manual move first: ${move.manualMove}`;
+    }
+    return null;
+  }
+
+  private async recordFailedUpdate(stack: StackRecord, target: UpdateTarget, message: string, manualMove?: string | null): Promise<void> {
+    this.setFailedUpdate(stack.name, target, message, manualMove ? { manualMove } : {});
     await this.backups.pruneRetention(stack);
   }
 
@@ -821,6 +911,8 @@ export class StackUpdater {
     // health wait cannot leave "already applied" behind on old data. A service with no recipe is not inspected (no
     // Docker call an update without a recipe never made); its record is still kept right for a recipe added later.
     const fromBefore = await this.fromImage(stack, serviceName, { noInspect: !this.recipes?.store.forService(stack.name, serviceName) });
+    /** The other services on the same image that move with this one (set once the edit is kept), and what they ran. */
+    let others: Array<{ service: string; from: FromImage; previous: string | null; ran: string | null }> = [];
     // R22 round 1: the image this service runs now becomes its previous image once the new one is up (a fact recorded
     // here, never guessed from backups); a rollback puts the old previous back, so a failed image is never kept as one.
     const previousBefore = this.db.previousImage(stack.name, serviceName);
@@ -828,6 +920,11 @@ export class StackUpdater {
       if (fromBefore && !('mixed' in fromBefore)) this.db.setServiceImage(stack.name, serviceName, fromBefore.imageId, fromBefore.ref);
       else this.db.forgetServiceImage(stack.name, serviceName);
       this.db.setPreviousImage(stack.name, serviceName, previousBefore);
+      for (const o of others) {
+        if (o.from && !('mixed' in o.from)) this.db.setServiceImage(stack.name, o.service, o.from.imageId, o.from.ref);
+        else this.db.forgetServiceImage(stack.name, o.service);
+        this.db.setPreviousImage(stack.name, o.service, o.previous);
+      }
     };
     const targetContainer = stack.containers.find((c) => c.serviceName === serviceName);
     const ranBefore = (fromBefore && !('mixed' in fromBefore) ? fromBefore.imageId : null) ?? targetContainer?.imageId ?? null;
@@ -853,10 +950,17 @@ export class StackUpdater {
     // the scheduled path queues it for a person or the agent.
     let edit: Awaited<ReturnType<typeof editServiceImageTagChecked>>;
     try {
-      edit = await editServiceImageTagChecked(composePath, serviceName, newTag, () => this.docker.composeServiceImages(target), pin ? { digest: pin } : {});
+      edit = await editServiceImageTagChecked(composePath, serviceName, newTag, () => this.docker.composeServiceImages(target), {
+        ...(pin ? { digest: pin } : {}),
+        together: (s, image) => this.movesAlong(stack, s, image),
+      });
     } catch (err) {
       if (!(err instanceof ImageTagNotEditableError) && !(err instanceof ComposeNotStartedError)) throw err;
       return { ok: false, rolledBack: false, untouched: true, backupId: null, message: err.message };
+    }
+    const movedToo = edit.movedToo;
+    for (const s of movedToo) {
+      others.push({ service: s, from: await this.fromImage(stack, s, { noInspect: true }), previous: this.db.previousImage(stack.name, s), ran: stack.containers.find((c) => c.serviceName === s)?.imageId ?? null });
     }
     // R30: an update with no pin pulls by tag, and that pull can move a local tag: with a floating tag, the very tag
     // the old compose file names. Read here, once the edit is kept (a refused edit asks Docker nothing) and before any
@@ -892,25 +996,33 @@ export class StackUpdater {
         ok: false,
         rolledBack: true,
         backupId,
+        movedToo,
         message: `Compose validation failed after editing ${serviceName} -> ${newTag}: ${valid.error}`,
       };
     }
 
     // 2. Pull new image before touching the live container
+    this.locks.note(stack.name, { step: 'downloading the new version' });
     try {
       await this.docker.pullImage(edit.pullRef);
     } catch (err) {
       restoreComposeEdit(edit);
+      const why = err instanceof Error ? err.message : String(err);
+      // `killed`: the pull ran into its own time limit (DockerClient.pullImage).
+      const passing = (err as { killed?: boolean } | null)?.killed === true || isPassingDownloadError(why, edit.pullRef);
       return {
         ok: false,
         rolledBack: true,
         backupId,
-        message: `Image pull failed for ${edit.pullRef}: ${err instanceof Error ? err.message : String(err)}`,
+        movedToo,
+        message: `Image pull failed for ${edit.pullRef}: ${why}`,
+        ...(passing ? { passing } : {}),
       };
     }
 
     // 2b. Optional shadow dry-run: boot newImage in an isolated network before touching live containers
     if (stack.tags.includes('shadow-dry-run')) {
+      this.locks.note(stack.name, { step: 'trying the new version on its own first' });
       const shadow = await this.shadowRunner(this.docker, stack, serviceName, edit.newImage);
       // R30: the dry run's pull moved the local tag too; the live container is untouched, but its next `up` would not be.
       const tagBack = shadow.ok ? null : await this.pointTagBack(tagBefore, serviceName);
@@ -930,6 +1042,7 @@ export class StackUpdater {
           ok: false,
           rolledBack: !tagBack?.failed,
           backupId,
+          movedToo,
           message: tagBack?.failed
             ? `Shadow dry-run failed; the live container is untouched, but ${tagBack.failed}: ${shadow.summary}`
             : `Shadow dry-run failed; live stack untouched: ${shadow.summary}`,
@@ -938,17 +1051,38 @@ export class StackUpdater {
     }
 
     // 4. Recreate service, check it kept its settings (R03b), verify health
-    // `upStarted`: until composeUp gets past its own refusals, the live container is untouched, so a failure here
-    // must not restore data over it (data written since the backup would be lost).
-    let upStarted = false;
+    // `touched`: the services a composeUp got past its own refusals for. While it is empty the live containers are
+    // untouched, so a failure here must not restore data over them (data written since the backup would be lost).
+    const touched: string[] = [];
     let project = stack.name;
     let before: ServiceShapes = new Map();
     // Read while the service still runs as it did (the stop below would mark every replica stopped). A failed read is
     // thrown inside the try below, with nothing stopped and no backup taken.
     let shapeErr: { err: unknown } | null = null;
+    const ports = new Map<string, number[]>();
+    const readPorts = async (service: string, list: ContainerRecord[]) => {
+      const live = list.find((c) => c.serviceName === service && c.state === 'running');
+      ports.set(service, live ? await this.docker.listeningPorts(live.name).catch(() => []) : []);
+    };
+    await readPorts(serviceName, stack.containers);
+    /** What this update recreates, in order: one-time jobs (a migration) first, then the service, then its workers. */
+    let order = [serviceName];
+    let jobs: string[] = [];
+    const workers = new Map<string, ServiceShapes>();
     try {
       project = composeArgs(target)[1] ?? stack.name;
       before = await this.docker.serviceShape(project, serviceName);
+      if (movedToo.length) {
+        const now = (await this.docker.listContainers()).filter((c) => c.stackName === stack.name);
+        const running = (s: string) => now.some((c) => c.serviceName === s && (c.state === 'running' || c.state === 'restarting'));
+        for (const s of [serviceName, ...movedToo]) if (await this.isOneTimeJob(stack.name, now.filter((c) => c.serviceName === s))) jobs.push(s);
+        for (const s of movedToo.filter(running)) {
+          await readPorts(s, now);
+          workers.set(s, await this.docker.serviceShape(project, s));
+        }
+        // One that is stopped, asleep or was never started gets the new version in the file and is not started here.
+        order = [...jobs, ...(jobs.includes(serviceName) ? [] : [serviceName]), ...workers.keys()];
+      }
     } catch (err) {
       shapeErr = { err };
     }
@@ -966,6 +1100,7 @@ export class StackUpdater {
     if (!isBlueGreen && !shapeErr) {
       try {
         stopped = await this.toStopForBackup(stack);
+        this.locks.note(stack.name, { step: 'backing up the data', stopped: stopped.map((c) => c.name) });
         if (stopped.length) this.db.setBackupStops(stack.name, stopped.map((c) => c.name)); // before the first stop
         for (const c of stopped) await this.docker.containerLifecycle(c.name, 'stop');
         backupId = (await this.backups.createBackup(stack, currentTag))?.id ?? null;
@@ -1006,9 +1141,10 @@ export class StackUpdater {
     };
     try {
       if (shapeErr) throw shapeErr.err;
+      this.locks.note(stack.name, { step: 'starting the new version' });
       // The rest of the stack is up before the new version starts, as it always was. One that cannot start yet (it
       // shares the network of the updated service) is tried again below.
-      await startAgain(stopped.filter((c) => c.serviceName !== serviceName));
+      await startAgain(stopped.filter((c) => !order.includes(c.serviceName)));
       if (plan) {
         const args = composeArgs(target);
         const i = args.indexOf('--project-directory');
@@ -1022,9 +1158,21 @@ export class StackUpdater {
       const runningImage = [...before.values()].find((s) => !s.stopped)?.image;
       const known = runningImage ?? (fromBefore && !('mixed' in fromBefore) ? fromBefore.ref : undefined);
       if (known) for (const s of before.values()) if (s.stopped) s.image = known;
-      upStarted = true;
-      await this.docker.composeUp(updaterUp(target), serviceName);
-      stopped = stopped.filter((c) => c.serviceName !== serviceName); // its containers are the new ones now
+      for (const s of order) {
+        touched.push(s);
+        try {
+          await this.docker.composeUp(updaterUp(target), s);
+        } catch (err) {
+          if (err instanceof ComposeNotStartedError) touched.pop();
+          throw err;
+        }
+        stopped = stopped.filter((c) => c.serviceName !== s); // its containers are the new ones now
+        if (jobs.includes(s)) {
+          this.locks.note(stack.name, { step: `waiting for ${s} to finish` });
+          await this.waitForJob(stack, s);
+          this.locks.note(stack.name, { step: 'starting the new version' });
+        }
+      }
       const sidecars = [...stopped];
       for (const f of await startAgain(sidecars)) {
         // Its network was the replaced container's: only a recreate brings it back.
@@ -1042,6 +1190,10 @@ export class StackUpdater {
         .catch(() => null);
       if (newId) this.db.setServiceImage(stack.name, serviceName, newId, edit.newImage);
       if (ranBefore && ranBefore !== newId) this.db.setPreviousImage(stack.name, serviceName, ranBefore);
+      for (const o of others.filter((x) => order.includes(x.service))) {
+        if (newId) this.db.setServiceImage(stack.name, o.service, newId, edit.newImage);
+        if (o.ran && o.ran !== newId) this.db.setPreviousImage(stack.name, o.service, o.ran);
+      }
       // Nothing to compare when the service had no containers yet.
       // R31: a variable the recipe itself sets (or renames in an env file) was asked for; any other name is still drift.
       const envFile = (rel: string): boolean => {
@@ -1054,19 +1206,22 @@ export class StackUpdater {
       const asked = plan ? recipeEnvNames(plan.recipe, serviceName, envFile) : new Set<string>();
       const unasked = (m: ServiceShapes): ServiceShapes => new Map([...m].map(([k, s]) => [k, { ...s, envNames: s.envNames.filter((n) => !asked.has(n)) }]));
       const drift = before.size ? diffServiceShapes(unasked(before), unasked(await this.docker.serviceShape(project, serviceName)), { ignoreImage: true }) : [];
+      for (const [s, was] of workers) if (was.size) drift.push(...diffServiceShapes(was, await this.docker.serviceShape(project, s), { ignoreImage: true }).map((d) => `${s}: ${d}`));
       if (drift.length) {
         throw new RedeployDriftError(`Recreating ${stack.name}/${serviceName} changed settings the update did not ask for: ${drift.join('; ')}`);
       }
-      const healthy = await this.waitForHealthy(stack, serviceName, stack.startupGraceSec);
-      if (!healthy) {
-        throw new Error(`Health check failed for ${stack.name}/${serviceName} after updating to ${newTag}`);
+      this.locks.note(stack.name, { step: 'checking that the new version is healthy' });
+      for (const s of [serviceName, ...workers.keys()]) {
+        const healthy = await this.waitForHealthy(stack, s, stack.startupGraceSec, undefined, ports.get(s));
+        if (!healthy) throw new Error(`Health check failed for ${stack.name}/${s} after updating to ${newTag}`);
       }
       await runRecipe('after-up');
     } catch (err) {
       // 5. Rollback compose + recipe file edits + backup
+      this.locks.note(stack.name, { step: 'it failed; putting the old version back' });
       const unrestored = this.restoreEdits(stack.name, edit, recipeFiles);
       const msg = (err instanceof Error ? err.message : String(err)) + (unrestored.length ? `; recipe edits NOT undone in ${unrestored.join(', ')}` : '');
-      const recreated = upStarted && !(err instanceof ComposeNotStartedError);
+      const recreated = touched.length > 0;
       // R30: before any `up` of the old compose file (the plain rollback, blue/green, the database-first one, or a later
       // `up` by anyone when the container was never touched), the pulled tag points where it did before the pull.
       const tagBack = await this.pointTagBack(tagBefore, serviceName);
@@ -1087,7 +1242,7 @@ export class StackUpdater {
         if (down.length) {
           const text = down.map((f) => `${f.name}: ${f.error}`).join('; ');
           this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'error', summary: `${stack.name} was stopped for a backup and did not start again`, details: text });
-          return { ok: false, rolledBack: false, backupId, message: `${msg} (rollback incomplete: stopped for the backup and not started again: ${text})` };
+          return { ok: false, rolledBack: false, backupId, message: `${msg} (rollback incomplete: stopped for the backup and not started again: ${text})`, movedToo };
         }
         this.db.addWorkLog({
           queueId: null,
@@ -1100,17 +1255,31 @@ export class StackUpdater {
             : `Update of ${serviceName} to ${newTag} refused before the container was touched; compose file restored`,
           details: msg + (tagBack ? `\n${tagBack.failed ?? tagBack.done}` : ''),
         });
-        return { ok: false, rolledBack: !tagBack?.failed, backupId, message: tagBack?.failed ? `${msg} (rollback incomplete: ${tagBack.failed})` : msg };
+        return { ok: false, rolledBack: !tagBack?.failed, backupId, movedToo, message: tagBack?.failed ? `${msg} (rollback incomplete: ${tagBack.failed})` : msg };
       }
       // r01b P2-C: the failed update may have removed the only container that mounted another project's volume
       // (allowed until now because a container of ours mounted it). The rollback puts back what ran before, so the
       // volumes this service mounted before the update count as confirmed for this one `up`; nothing is stored.
-      const mountedBefore = [...before.values()].flatMap((s) => s.mounts.flatMap((m) => /^volume:(.+) -> /.exec(m)?.slice(1, 2) ?? []));
+      const mountedBefore = [before, ...workers.values()].flatMap((m) => [...m.values()]).flatMap((s) => s.mounts.flatMap((m) => /^volume:(.+) -> /.exec(m)?.slice(1, 2) ?? []));
       const rollbackTarget = mountedBefore.length ? { ...target, confirmedVolumes: [...(target.confirmedVolumes ?? []), ...mountedBefore] } : target;
       // What the rollback could not put back: exec steps act on data, a restore is the only undo.
       const execNote = (dataNote: string) => (plan ? `\nRecipe exec steps that ran and were NOT undone: ${execsRan.length ? execsRan.join('; ') : 'none'}; ${dataNote}` : '');
       const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
       let upErr: string | null | undefined; // undefined: the old image is not up yet
+      // Back on the old image, in the same order: what the update recreated, and the service itself.
+      const back = order.filter((s) => s === serviceName || touched.includes(s));
+      const upOld = async (): Promise<string | null> => {
+        // One that fails (the old migration, run again) does not keep the others down.
+        const down: string[] = [];
+        for (const s of back) {
+          const failed = await this.docker
+            .composeUp(updaterUp(rollbackTarget), s)
+            .then(() => (jobs.includes(s) ? this.waitForJob(stack, s) : undefined))
+            .then(() => null, errText);
+          if (failed) down.push(back.length > 1 ? `${s}: ${failed}` : failed);
+        }
+        return down.join('; ') || null;
+      };
       let restored = false;
       let skippedNote: string | undefined;
       let dataNotRestored: string[] = []; // review P2-3: the items of skippedNote
@@ -1136,7 +1305,7 @@ export class StackUpdater {
               : `${serviceName} on the old image ${currentTag} did not become healthy, so the dump was not loaded into it`;
           }
         } else {
-          restoreErr = await this.backups.restoreBackup(stack, backupId, { leaveStopped: serviceName, leaveRefused: true }).then(noteLeft, errText);
+          restoreErr = await this.backups.restoreBackup(stack, backupId, { leaveStopped: back, leaveRefused: true }).then(noteLeft, errText);
         }
         if (restoreErr) {
           this.db.setBackupStops(stack.name, []); // held below: nothing of it is started again on its own
@@ -1145,7 +1314,7 @@ export class StackUpdater {
           const dns = servesDns(stack);
           let state: string;
           if (dns) {
-            if (upErr === undefined) upErr = await this.docker.composeUp(updaterUp(rollbackTarget), serviceName).then(() => null, errText);
+            if (upErr === undefined) upErr = await upOld();
             state = upErr
               ? `the stack serves DNS, so it was not stopped, but starting ${serviceName} on ${currentTag} failed: ${upErr}`
               : `the stack serves DNS, so it was left running on ${currentTag} (its data may be partly from ${newTag}); check it`;
@@ -1200,14 +1369,14 @@ export class StackUpdater {
           await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason: summary, workLogSummary: summary, workLogDetails: details, uiUrl: this.publicUrl }, 'rollback-failed').catch(
             () => undefined,
           );
-          return { ok: false, rolledBack: false, backupId, logTail, escalated: true, message: `${msg} (rollback failed: backup ${backupId.slice(0, 8)} did not restore: ${restoreErr}; ${state})` };
+          return { ok: false, rolledBack: false, backupId, logTail, movedToo, escalated: true, message: `${msg} (rollback failed: backup ${backupId.slice(0, 8)} did not restore: ${restoreErr}; ${state})` };
         }
         restored = true;
         dataNotRestored = [...(backup?.skipped ?? []).map((k) => `${k.destination} of ${k.service} (${k.reason})`), ...left];
         if (dataNotRestored.length) skippedNote = `not restored: ${dataNotRestored.join('; ')}`;
       }
       const recipeNote = execNote(backupId ? `data restored from backup ${backupId}` : `no backup was taken${isBlueGreen ? ' (blue/green)' : ''}, data not restored`);
-      if (upErr === undefined) upErr = await this.docker.composeUp(updaterUp(rollbackTarget), serviceName).then(() => null, errText);
+      if (upErr === undefined) upErr = await upOld();
       // After the rollback's up (failed or not): a sync listing from here on sees the old container or none.
       recordFrom();
       // "Rolled back" is only said once the container matches its before-shape again (image included).
@@ -1216,10 +1385,15 @@ export class StackUpdater {
         : before.size
           ? diffServiceShapes(before, await this.docker.serviceShape(project, serviceName).catch(() => new Map()), { ignoreImage: false })
           : [];
+      if (!upErr) {
+        for (const [s, was] of workers) {
+          if (was.size && touched.includes(s)) notRestored.push(...diffServiceShapes(was, await this.docker.serviceShape(project, s).catch(() => new Map()), { ignoreImage: false }).map((d) => `${s}: ${d}`));
+        }
+      }
       // R30: the shape compares image references, and the reference is the same whichever image the tag points at.
       if (tagBack?.failed) notRestored.push(tagBack.failed);
       // R12: what was stopped for the backup and is still down; the updated service itself came back with the `up` above.
-      const rest = stopped.filter((c) => c.serviceName !== serviceName);
+      const rest = stopped.filter((c) => !back.includes(c.serviceName));
       if (rest.length) notRestored.push(...(await startAgain(rest)).map((f) => `${f.name} was stopped for the backup and did not start again: ${f.error}`));
       this.db.setBackupStops(stack.name, []);
       this.db.addWorkLog({
@@ -1227,7 +1401,7 @@ export class StackUpdater {
         stackName: stack.name,
         actor: 'quietus',
         provider: null,
-        outcome: notRestored.length ? 'error' : 'rolled-back',
+        outcome: notRestored.length ? 'rollback-failed' : 'rolled-back',
         summary: notRestored.length
           ? `Rollback of ${serviceName} to ${currentTag} after failed update to ${newTag} did NOT restore everything`
           : `Rolled back ${serviceName} to ${currentTag} after failed update to ${newTag}`,
@@ -1238,6 +1412,7 @@ export class StackUpdater {
         rolledBack: notRestored.length === 0,
         backupId,
         logTail,
+        movedToo,
         restored,
         ...(skippedNote ? { skippedNote, notRestored: dataNotRestored } : {}),
         message: notRestored.length ? `${msg} (rollback incomplete: ${notRestored.join('; ')})` : msg,
@@ -1260,7 +1435,16 @@ export class StackUpdater {
         }
       }
     };
-    await step('Clearing the pending update', () => this.db.clearPendingUpdate(stack.name, serviceName));
+    await step('Clearing the pending update', () => {
+      this.db.clearPendingUpdate(stack.name, serviceName);
+      // Another service's row goes only when it names what was just installed: a newer version stays offered.
+      for (const s of movedToo) if (pendingFor(this.db.getStack(stack.name), s)?.newTag === newTag) this.db.clearPendingUpdate(stack.name, s);
+    });
+    await step('Clearing the skipped updates it passed', () => {
+      const list = this.db.getStack(stack.name)?.skippedUpdates ?? [];
+      const rest = [serviceName, ...movedToo].reduce((l, s) => withoutApplied(l, s, currentTag, newTag), list);
+      if (rest.length !== list.length) this.db.updateStack(stack.name, { skippedUpdates: rest });
+    });
     await step('Writing the update to the work log', () =>
       this.db.addWorkLog({
         queueId: null,
@@ -1272,6 +1456,7 @@ export class StackUpdater {
         details:
           [
             backupId ? `Backup: ${backupId}` : '',
+            movedToo.length ? `On the same image, so updated together: ${movedToo.map((s) => (jobs.includes(s) ? `${s} (ran and finished)` : workers.has(s) ? s : `${s} (not running; gets it at its next start)`)).join(', ')}` : '',
             pin ? `Pinned:${edit.newImage}. Previous image: ${previousDigest ?? 'digest unknown (built locally or not readable)'}` : '',
           ]
             .filter(Boolean)
@@ -1281,11 +1466,14 @@ export class StackUpdater {
     void this.push?.raise('updated', stack.name);
     await step(`Pruning old backups of ${stack.name}`, () => this.backups.pruneRetention(stack));
     await step('Removing the compose edit backup', () => discardComposeEdit(edit));
-    return { ok: true, rolledBack: false, backupId, message: `Updated ${serviceName} to ${newTag}` };
+    return { ok: true, rolledBack: false, backupId, movedToo, message: `Updated ${[serviceName, ...movedToo].join(', ')} to ${newTag}` };
   }
 
-  /** `skip`: containers left out of the judgement (R11: the monitor's containers the operator stopped). */
-  async checkStackHealth(stack: StackRecord, serviceName?: string): Promise<{ healthy: boolean; starting?: boolean; reason: string }> {
+  /**
+   * `portsBefore`: the ports the service listened on before its update. A container with no healthcheck of its own that
+   * opened none of them yet is still starting (0.2.2: Nextcloud was called done a minute before its own upgrade ended).
+   */
+  async checkStackHealth(stack: StackRecord, serviceName?: string, portsBefore: number[] = []): Promise<{ healthy: boolean; starting?: boolean; reason: string }> {
     const fresh = await this.docker.listContainers();
     // R11: a container the owner stopped is not judged, by anyone (the monitor, a job's wait, the agent's health.check).
     const marks = this.db.getStack(stack.name)?.operatorStopped ?? {};
@@ -1294,6 +1482,7 @@ export class StackUpdater {
 
     let anyRunning = false;
     let starting: string | undefined;
+    let closed: string | undefined;
     for (const c of targets) {
       // One-shot migration/init containers that exited cleanly (exit code 0) are healthy
       if (c.state === 'exited' && c.exitCode === 0) continue;
@@ -1308,10 +1497,16 @@ export class StackUpdater {
       if (c.state !== 'running') return { healthy: false, reason: `${c.name} state is ${c.state} (exit ${c.exitCode ?? '?'})` };
       if (c.health === 'unhealthy') return { healthy: false, reason: c.diagnosis?.startsWith(NO_NETWORK) ? `${c.name}: ${c.diagnosis}` : `${c.name} Docker health is unhealthy` };
       if (c.health === 'starting') starting ??= c.name;
+      else if (portsBefore.length && c.health !== 'healthy') {
+        // One is enough: a new version may drop a side port. Ports that cannot be read say nothing.
+        const open = await this.docker.listeningPorts(c.name).catch(() => null);
+        if (open && !open.some((p) => portsBefore.includes(p))) closed ??= c.name;
+      }
       anyRunning = true;
     }
     // R16: a healthcheck still starting (a migration running) is "not yet": not healthy, and not a failure either.
     if (starting) return { healthy: false, starting: true, reason: `${starting} Docker health is still starting` };
+    if (closed) return { healthy: false, starting: true, reason: `${closed} does not answer on port ${portsBefore.join(' or ')} yet, as it did before the update` };
 
     if (stack.httpProbeUrl && anyRunning) {
       try {
@@ -1325,7 +1520,37 @@ export class StackUpdater {
     return { healthy: true, reason: 'ok' };
   }
 
-  /** Healthy on consecutive checks within the time limit (an empty serviceName checks the whole stack). */
+  /** A service whose containers all ran once and ended well, and that Docker does not start again: a migration, an init job. */
+  private async isOneTimeJob(stackName: string, containers: ContainerRecord[]): Promise<boolean> {
+    if (!containers.length) return false;
+    const marks = this.db.getStack(stackName)?.operatorStopped ?? {};
+    for (const c of containers) {
+      // A worker the owner stopped looks the same. Stopping the whole stack marks a finished job too: that one had
+      // ended long before. ponytail: 10 minutes; a job that ended just before the owner's stop is left alone.
+      const mark = marks[c.name];
+      if (mark) {
+        const ended = await this.docker.finishedAt(c.name).catch(() => null);
+        if (!ended || Date.parse(mark) - Date.parse(ended) < 600_000) return false;
+      }
+      if (c.state !== 'exited' || c.exitCode !== 0 || c.health === 'sleeping' || c.labels?.['sablier.enable'] === 'true') return false;
+      if (!/^(no|on-failure)/.test(await this.docker.restartPolicy(c.name))) return false;
+    }
+    return true;
+  }
+
+  /** Waits until a one-time job has ended with exit code 0; throws when it fails or takes longer than any container may. */
+  private async waitForJob(stack: StackRecord, serviceName: string): Promise<void> {
+    const cap = Date.now() + Math.max(stack.startupGraceSec, STARTING_CAP_SEC) * 1000;
+    for (;;) {
+      const mine = (await this.docker.listContainers()).filter((c) => c.stackName === stack.name && c.serviceName === serviceName);
+      const bad = mine.find((c) => (c.state === 'exited' && c.exitCode !== 0) || c.state === 'dead');
+      if (bad) throw new Error(`${bad.name} has to finish before the app starts, and it failed (exit ${bad.exitCode ?? '?'})`);
+      if (mine.length && mine.every((c) => c.state === 'exited')) return;
+      if (Date.now() > cap) throw new Error(`${serviceName} has to finish before the app starts, and it did not end within ${Math.round(STARTING_CAP_SEC / 60)} minutes`);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
   /** Replay on the live stack: files through the stack-file jail (one backup per file, in `edit.backups`), exec output redacted. */
   private liveRecipeDeps(stack: StackRecord, stackDir: string, edit: Pick<ComposeEditResult, 'backups'>, recipeFiles: Map<string, string | null>, execsRan: string[], mask: (l: string) => string, lines: string[], recipe: Recipe, setEnv: (name: string, value: string) => Promise<void>): ReplayDeps {
     // Exec steps run in recipe order and replay stops at the first failure, so the n-th exec call is the n-th exec step.
@@ -1449,7 +1674,7 @@ export class StackUpdater {
    * U06: past the time limit it keeps waiting while Docker still says `starting` (a healthcheck with a long start_period,
    * a migration), until Docker gives its own verdict or `startingCapSec` is over. A recipe's own limit is exact.
    */
-  async waitForHealthy(stack: StackRecord, serviceName: string, timeoutSec: number, startingCapSec = Math.max(timeoutSec, STARTING_CAP_SEC)): Promise<boolean> {
+  async waitForHealthy(stack: StackRecord, serviceName: string, timeoutSec: number, startingCapSec = Math.max(timeoutSec, STARTING_CAP_SEC), portsBefore: number[] = []): Promise<boolean> {
     const deadline = Date.now() + timeoutSec * 1000;
     const cap = Date.now() + startingCapSec * 1000;
     let starting = false;
@@ -1463,7 +1688,7 @@ export class StackUpdater {
 
     // The second healthy check of a container that only just stopped `starting` may fall after the limit too.
     while (Date.now() < deadline || (Date.now() < cap && starting)) {
-      const check = await this.checkStackHealth(stack, serviceName);
+      const check = await this.checkStackHealth(stack, serviceName, portsBefore);
       starting = check.starting === true || (starting && check.healthy);
       if (check.healthy) {
         consecutiveHealthy += 1;

@@ -29,7 +29,7 @@ describe('README and docs', () => {
       for (const [, target = ''] of read(page).matchAll(/\]\(([^)\s]+)\)/g)) {
         if (/^https?:/.test(target)) continue;
         const [file = '', hash] = target.split('#');
-        const full = path.join(root, path.dirname(page), file);
+        const full = path.join(root, file ? path.join(path.dirname(page), file) : page);
         assert.ok(fs.existsSync(full), `${page} links to ${target}`);
         if (hash) {
           const heads = [...fs.readFileSync(full, 'utf8').matchAll(/^#+ (.+)$/gm)].map((m) => anchor(m[1] ?? ''));

@@ -1,6 +1,6 @@
 {
   "name": "quietus",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Self-healing Docker operations platform. Silence is the baseline.",
   "license": "MIT",
   "type": "module",
@@ -24,7 +24,7 @@
   },
   "quietus": {
     "coverageFloor": 74,
-    "testFloor": 2094,
+    "testFloor": 2174,
     "levelledTests": [
       "test/docker-level-real.test.ts",
       "test/browser/ui.test.ts"

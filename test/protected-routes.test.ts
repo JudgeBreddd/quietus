@@ -57,6 +57,10 @@ const TABLE: Record<string, Row> = {
   'POST /api/stacks/:name/probe/detect': { notAStackChange: 'sends HTTP requests to find a probe URL' },
   'POST /api/stacks/bulk-policy': { coveredBy: 'guard.test.ts: bulk-policy cannot remove protected' },
   'POST /api/stacks/:name/update': { cases: [admin('POST', '/api/stacks/vault/update', 'name', { serviceName: 'web', newTag: '1.25.1' })] },
+  'POST /api/stacks/:name/version-tag': { cases: [admin('POST', '/api/stacks/vault/version-tag', 'name', { serviceName: 'web', tag: '1.25.1' })] },
+  'POST /api/stacks/:name/briefing': { notAStackChange: 'an agent reads release notes; it has no access to the stack' },
+  'POST /api/stacks/:name/skip': { notAStackChange: 'hides a waiting update in Quietus; the live stack is untouched' },
+  'POST /api/stacks/:name/skip/end': { notAStackChange: 'offers a skipped update again; nothing is installed' },
   'POST /api/stacks': { coveredBy: 'protected-fix.test.ts: create cannot mount a protected stack volume or folder' },
   'POST /api/stacks/:name/lifecycle/:op': {
     cases: [

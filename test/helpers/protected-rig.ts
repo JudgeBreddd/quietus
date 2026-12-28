@@ -21,6 +21,7 @@ import { tmpDir } from './tmp.js';
 export const DOCKER_READS: ReadonlySet<keyof DockerApi> = new Set<keyof DockerApi>([
   'ping', 'listContainers', 'listVolumes', 'listOrphanVolumes', 'listNetworks', 'inspectContainer', 'getContainerLogs', 'listImages',
   'listImageUsage', 'collectStatsSnapshot', 'composeConfigValidate', 'composeServiceImages', 'checkOwnStacksMount', 'selfView', 'resolveOnHost',
+  'imageRepoDigests', 'imageVersion', 'listeningPorts', 'finishedAt',
 ]);
 
 export const VAULT_IMAGE_ID = 'sha256:5a1ed0c0ffee5a1ed0c0ffee5a1ed0c0ffee5a1ed0c0ffee5a1ed0c0ffee5a1e';

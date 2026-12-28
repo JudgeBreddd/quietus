@@ -55,7 +55,7 @@ const internalApiUrl = `http://${SANDBOX_API_ALIAS}:${cfg.port}`;
 const worker = new WorkQueueWorker(db, docker, updater, events, internalApiUrl, cfg.publicUrl);
 const monitor = new HealthMonitor(db, docker, updater, () => events.broadcast('state', { at: Date.now() }), cfg.stacksDir);
 
-const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, agentSessions, recipes } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor });
+const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor });
 // C05 step 4: the failure ladder asks an agent on a copy, only with `agentOnFailedUpdate` on and a provider that can run.
 wireAskAgent(updater, agentSessions, recipes, db);
 
@@ -77,6 +77,7 @@ await startBackground({
   refreshStatsCache,
   syncWud: () => runAs('watcher:wud', () => syncWudFromApi(undefined, false)),
   checkFloatingTags,
+  briefingTick: () => briefings.tick(),
 }, off);
 
 serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info) => {
