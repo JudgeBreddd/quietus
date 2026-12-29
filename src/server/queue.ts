@@ -120,9 +120,9 @@ export class WorkQueueWorker {
    * C05: a token for one rehearsal copy of `stackName`, issued under the job `queueId`. Valid for
    * `agentMaxMinutes`, and revoked when that job finishes or is cancelled, and when Quietus restarts.
    */
-  issueRehearsalToken(stackName: string, queueId: string, rehearsalId: string): string {
+  issueRehearsalToken(stackName: string, queueId: string, rehearsalId: string, minutes = this.db.getSettings().agentMaxMinutes): string {
     const token = crypto.randomBytes(24).toString('hex');
-    const expiresAt = Date.now() + this.db.getSettings().agentMaxMinutes * 60_000;
+    const expiresAt = Date.now() + minutes * 60_000;
     this.rehearsalTokens.push({ token, stackName, queueId, rehearsalId, expiresAt });
     return token;
   }

@@ -14,14 +14,15 @@ export const BACKUP_SCHEDULES: Array<{ id: BackupSchedule; label: string }> = [
 
 /**
  * 0.2.2: what the owner can do with a waiting update. `agent`: the policy sends it to the agent. `now`: Quietus can install
- * it on a click; never a new major of a database, whose data has to move.
+ * it on a click; never a new major of a database, whose data has to move. `move`: Quietus moves that data itself (0.3.0).
  */
-export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold'>): { agent: boolean; now: boolean; routed: boolean } {
+export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold' | 'move'>): { agent: boolean; now: boolean; routed: boolean; move: boolean } {
+  if (p.move) return { agent: false, now: false, routed: false, move: true };
   const routed =
     stack.tier === 'agent-only' ||
     (p.semverDiff === 'major' && stack.tier !== 'auto-all') ||
     (p.databaseHold === 'major' && stack.tier !== 'unassigned' && stack.tier !== 'pinned');
-  return { agent: routed && !isProtected(stack), now: p.databaseHold !== 'major', routed };
+  return { agent: routed && !isProtected(stack), now: p.databaseHold !== 'major', routed, move: false };
 }
 
 export const TIERS: UpdateTier[] = ['unassigned', 'auto-all', 'auto-minor', 'agent-only', 'pinned'];
@@ -32,7 +33,7 @@ export const COMMON_TAGS = ['blue-green', 'protected', 'shadow-dry-run', 'window
 
 export const TIER_FEEDBACK: Record<UpdateTier, string> = {
   unassigned: 'Moved to Unassigned: Quietus will watch health only and never touch this stack.',
-  'auto-all': 'Saved as auto-all: Quietus will automatically update any new version (patch, minor, or major), except a new major version of a database.',
+  'auto-all': 'Saved as auto-all: Quietus will automatically update any new version (patch, minor, or major). A new major version of a database is moved on a copy first.',
   'auto-minor': 'Saved as auto-minor: Quietus will auto-update patches/minors (with backup + rollback) and queue an agent for majors and for updates it cannot classify (floating tags, tags without a version).',
   'agent-only': 'Saved as agent-only: Every update will be handled by a sandboxed agent with release notes and backup.',
   pinned: 'Saved as pinned: Quietus will ignore update alerts for this stack.',
@@ -143,7 +144,7 @@ export async function confirmTier(stack: StackRecord, tier: UpdateTier): Promise
   return confirmAction({
     title: `Set tier to auto-all on ${stack.name}?`,
     description: `${stack.name} looks stateful (${hint.label}).`,
-    details: ['Major versions will install without asking.', 'Quietus takes a backup first, but a major upgrade can change the data format. A new major version of a database itself always waits for you.', hint.suggestedTier],
+    details: ['Major versions will install without asking.', 'Quietus takes a backup first, but a major upgrade can change the data format. A new major version of a database is tried on a copy first, and undone if anything is missing.', hint.suggestedTier],
     confirmLabel: 'Set auto-all',
     tone: 'warn',
   });
@@ -163,13 +164,19 @@ export async function confirmAgentLevel(stack: StackRecord, level: ApiAccessTier
 /** X05: what the pressed lifecycle button reads while its operation runs. */
 export const LIFECYCLE_BUSY = {
   up: 'Starting…',
-  recreate: 'Recreating…',
+  recreate: 'Rebuilding…',
   stop: 'Stopping…',
   down: 'Removing…',
   restart: 'Restarting…',
-  pull: 'Pulling…',
+  pull: 'Downloading…',
   'clean-orphans': 'Cleaning…',
 } as const;
+
+/** What the main button reads while it works. */
+export const MAIN_BUSY = { 'clear-hold': 'Starting it again…', start: LIFECYCLE_BUSY.up, wake: LIFECYCLE_BUSY.up, restart: LIFECYCLE_BUSY.restart, update: 'Updating…', backup: 'Backing up…' } as const;
+
+export const OP_NAME = { up: 'Start', recreate: 'Rebuild', stop: 'Stop', down: 'Remove', restart: 'Restart', pull: 'Download', 'clean-orphans': 'Remove leftovers' } as const;
+export const OP_DONE = { up: 'Started', recreate: 'Rebuilt', stop: 'Stopped', down: 'Removed, with its data kept:', restart: 'Restarted', pull: 'Downloaded the newest build for', 'clean-orphans': 'Removed the leftovers of' } as const;
 
 /** X05: what the screen says about the last action. `stack` is the stack it belongs to (null: the whole list), so a late answer never shows on another stack. */
 export interface Status {

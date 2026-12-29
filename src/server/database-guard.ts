@@ -29,3 +29,12 @@ export function databaseHold(stack: Pick<StackRecord, 'containers'>, ev: Pick<Pe
   if (ev.currentTag === ev.newTag) return from || /^v?\d/i.test(ev.newTag) ? null : 'unproven';
   return ev.semverDiff === 'unknown' ? (from && to ? null : 'unproven') : from === to ? null : 'unproven';
 }
+
+/**
+ * 0.3.0: a Postgres that gets a new major version: Quietus knows how to move its data (moves/). Another engine, and a
+ * service with no container to read the image from, stay the agent's.
+ */
+export function postgresMove(stack: Pick<StackRecord, 'containers'>, ev: Parameters<typeof databaseHold>[1]): boolean {
+  const c = stack.containers.find((x) => x.name === ev.containerName);
+  return c !== undefined && containerDbKind(c) === 'postgres' && databaseHold(stack, ev) === 'major';
+}

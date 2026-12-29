@@ -184,7 +184,8 @@ describe('open-network rehearsals start only from the signed-in admin (p13)', ()
     // Code only (comments removed), so a comment naming the runner does not move the count.
     const app = fs.readFileSync(path.join(src, 'app.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     assert.match(app, /uiApi\.route\('\/', createRehearsalRoutes\(/);
-    // 5: C05 part 2 hands it to AgentSessions (the fifth use).
-    assert.equal((app.match(/\brehearsalRunner\b/g) ?? []).length, 5, 'the runner is handed somewhere new');
+    // 5: C05 part 2 hands it to AgentSessions (the fifth use). 6: a move borrows its health wait (settle) and nothing else.
+    assert.match(app, /settle: \(names, services, maxS\) => rehearsalRunner\.settle\(names, services, maxS\)/);
+    assert.equal((app.match(/\brehearsalRunner\b/g) ?? []).length, 6, 'the runner is handed somewhere new');
   });
 });

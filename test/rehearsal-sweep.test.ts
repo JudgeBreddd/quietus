@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -59,10 +60,30 @@ describe('rehearsal sweep (spec § a11)', () => {
     assert.deepEqual(calls, [`rm -f qreh-${A}-app`, `volume rm qreh-${A}-app-ovl0`, `helper ${A}`, `network rm qreh-${A}-net`]);
     assert.equal(existsSync(scratch), false);
     // -xdev: a mount inside a scratch dir is never followed onto another disk.
-    assert.deepEqual(helpers[0]?.slice(-8), ['--entrypoint', 'find', 'img', `/r/${A}`, '-xdev', '-mindepth', '1', '-delete']);
+    assert.deepEqual(helpers[0]?.slice(-11), ['--entrypoint', 'find', 'img', `/r/${A}`, '-xdev', '-mindepth', '1', '!', '-path', `/r/${A}/.qreh`, '-delete']);
     // The qreh root is bound, not the scratch dir: a swapped-in symlink at qreh/<id> is never a bind source.
     assert.ok(helpers[0]?.includes(`type=bind,source=${path.join(dir, 'qreh')},target=/r`));
     assert.ok(helpers[0]?.includes(`quietus.rehearsal.owner=${ME}`));
+  });
+
+  it('a clean-up cut off halfway keeps the marker, so the next sweep finishes it', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qreh-sweep-'));
+    const scratch = await makeScratch(dir, ME, A);
+    await mkdir(path.join(scratch, 'sub'));
+    await writeFile(path.join(scratch, 'sub', '.qreh'), 'the app\'s own file');
+    const { run } = fakeDocker({ ps: [], volume: [], network: [] });
+    // The helper's real find, on the real folder; then Quietus is gone.
+    const cut: typeof run = async (args) => {
+      const i = args.indexOf('find');
+      if (i < 0) return run(args);
+      const root = path.dirname(scratch);
+      execFileSync('find', args.slice(i + 2).map((x) => x.replace(/^\/r(?=\/)/, root)));
+      throw new Error('killed');
+    };
+    await sweep({ run: cut, image: 'img', owner: ME, rehearsalDir: dir });
+    assert.deepEqual(await readdir(scratch), ['.qreh']);
+    assert.deepEqual((await sweep({ run, image: 'img', owner: ME, rehearsalDir: dir })).scratch, [A]);
+    assert.equal(existsSync(scratch), false);
   });
 
   it('refuses a qreh/ that holds files without a marker, is not mode 0700, or is a symlink', async () => {

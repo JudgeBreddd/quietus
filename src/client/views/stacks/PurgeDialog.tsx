@@ -5,7 +5,7 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
 import { api } from '@/lib/api';
 
-/** Guarded Stack Purge Modal */
+/** Deletes an app from the server; says what goes and what stays behind (0.3.0). */
 export function PurgeDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -22,6 +22,10 @@ export function PurgeDialog(props: {
   const [purgeImages, setPurgeImages] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState('');
 
+  // Folders on the server that a container uses: Quietus never deletes those.
+  const folders = [...new Set(selected.containers.flatMap((c) => c.mounts.filter((m) => m.type === 'bind' && !m.source.endsWith('.sock')).map((m) => m.source)))].sort();
+  const volumes = [...new Set(selected.containers.flatMap((c) => c.mounts.filter((m) => m.type === 'volume').map((m) => m.name ?? m.source)))].sort();
+
   // Every opening starts with both boxes off and an empty name.
   useEffect(() => {
     if (!purgeOpen) return;
@@ -33,8 +37,8 @@ export function PurgeDialog(props: {
   return (
     <Dialog open={purgeOpen} onOpenChange={setPurgeOpen}>
       <DialogContent
-        title={`Purge Stack: ${selected?.name ?? ''}`}
-        description="Runs docker compose down --remove-orphans with optional volume and image cleanup. Your /stacks folder files stay untouched."
+        title={`Delete ${selected?.name ?? ''}`}
+        description="Takes the app off the server for good. Tick what else should go."
       >
         {selected && (
           <div className="space-y-4 text-xs">
@@ -46,8 +50,8 @@ export function PurgeDialog(props: {
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-foreground">Remove stack images (--rmi all)</div>
-                <div className="text-muted-foreground">Deletes Docker images pulled only for this stack so they do not linger unused.</div>
+                <div className="font-medium text-foreground">Also the downloaded program files</div>
+                <div className="text-muted-foreground">Frees space. They are downloaded again if you ever start the app.</div>
               </div>
             </label>
 
@@ -59,14 +63,28 @@ export function PurgeDialog(props: {
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-danger">Remove Docker named volumes (-v)</div>
-                <div className="text-muted-foreground">Destructive for Docker-managed named volumes. Host bind mounts under /mnt or /home are not deleted.</div>
+                <div className="font-medium text-danger">Also the data Docker keeps for it</div>
+                <div className="text-muted-foreground">{volumes.length ? <>Cannot be undone. Goes: <span className="break-all font-mono">{volumes.join(', ')}</span></> : 'This app keeps none there.'}</div>
               </div>
             </label>
 
+            <div data-testid="stays-behind" className="rounded-md border border-ok/40 bg-ok/5 p-3">
+              <div className="font-medium text-foreground">This stays on the server, whatever you tick</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+                <li>Its settings files{selected.composeFile ? <>: <span className="break-all font-mono">{selected.composeFile.replace(/\/[^/]*$/, '')}</span></> : ''}</li>
+                {folders.map((f) => (
+                  <li key={f}>Data folder: <span className="break-all font-mono">{f}</span></li>
+                ))}
+                {!purgeVolumes && volumes.map((v) => (
+                  <li key={v}>Data Docker keeps: <span className="break-all font-mono">{v}</span></li>
+                ))}
+                <li>The backups Quietus made of it</li>
+              </ul>
+            </div>
+
             <div className="space-y-1">
               <label className="text-xs font-medium">
-                Type <code>{selected.name}</code> to confirm purge
+                Type <code>{selected.name}</code> to delete it
               </label>
               <Input value={purgeConfirm} onChange={(e) => setPurgeConfirm(e.target.value)} placeholder={selected.name} />
             </div>
@@ -87,7 +105,7 @@ export function PurgeDialog(props: {
                     await onRefresh();
                     await onPurged();
                     setPurgeOpen(false);
-                    setStatusMsg(`Purged stack ${selected.name}.`);
+                    setStatusMsg(`Deleted ${selected.name}. Its settings files, data folders and backups are still there.`);
                   } catch (err) {
                     setStatusMsg(err instanceof Error ? err.message : String(err));
                   } finally {
@@ -95,7 +113,7 @@ export function PurgeDialog(props: {
                   }
                 }}
               >
-                Run Purge
+                Delete app
               </Button>
             </div>
           </div>

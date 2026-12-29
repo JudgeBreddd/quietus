@@ -107,11 +107,12 @@ export function pendingHoldText(p: Pick<PendingUpdate, 'recipeHold' | 'heldReaso
 }
 
 /** The note after a tier change: an automatic tier says when the pending update runs, or why it does not (C03). */
-export function tierNote(p: Pick<PendingUpdate, 'newTag' | 'heldReason' | 'databaseHold'> | null, tier: string, base: string): string {
+export function tierNote(p: Pick<PendingUpdate, 'newTag' | 'heldReason' | 'databaseHold' | 'move'> | null, tier: string, base: string): string {
   if (!p || (tier !== 'auto-all' && tier !== 'auto-minor')) return base;
   if (p.heldReason) return `${base} Pending update (${p.newTag}) does not run: ${p.heldReason}`;
+  if (p.move && tier === 'auto-all') return `${base} Pending update (${p.newTag}): Quietus tries moving the data on a copy first, then moves it.`;
   if (p.databaseHold) return `${base} Pending update (${p.newTag}) waits for you: it ${p.databaseHold === 'major' ? 'is' : 'may be'} a new major version of a database.`;
-  return `${base} Pending update (${p.newTag}) will run on the next 15m check, or click Update Now.`;
+  return `${base} Pending update (${p.newTag}) will run on the next 15m check, or press Update now.`;
 }
 
 /**

@@ -383,6 +383,8 @@ describe('helper commands', () => {
   it('runs the helper sealed, labelled, as root, with sources read-only', () => {
     const args = helperArgs('r1', 'quietus@sha256:x', [{ source: '/live', target: '/src', readonly: true }, { source: '/scratch', target: '/dst' }], ['cp', '-a', '/src/.', '/dst/']);
     assert.deepEqual(args.slice(0, 6), ['run', '--rm', '--network', 'none', '--label', 'quietus.rehearsal=r1']);
+    // The start-up sweep goes by name: a helper that outlives a killed Quietus is found by it.
+    assert.match(args[args.indexOf('--name') + 1] ?? '', /^qreh-r1-h-[0-9a-f]{12}$/);
     assert.ok(args.includes('type=bind,source=/live,target=/src,readonly'));
     assert.ok(args.includes('type=bind,source=/scratch,target=/dst'));
     assert.deepEqual(args.slice(-6), ['--entrypoint', 'cp', 'quietus@sha256:x', '-a', '/src/.', '/dst/']);

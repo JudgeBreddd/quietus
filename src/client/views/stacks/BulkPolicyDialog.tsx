@@ -5,6 +5,7 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
 import { api } from '@/lib/api';
 import { confirmAction } from '@/lib/confirm';
+import { LEVEL_INFO, TAG_INFO, TIER_INFO } from './choices';
 import { API_TIERS, BACKUP_SCHEDULES, COMMON_TAGS, detectStackStatefulness, TIERS } from './shared';
 
 /** Bulk Policy Modal */
@@ -46,7 +47,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
       <DialogContent
         className="max-w-2xl"
         title="Bulk Stack Policy"
-        description="Apply Update Tier, Agent Permission Level, Scheduled Backups, and Behavior Tags (e.g. no-auto-heal, window:02-05) across multiple stacks in one click."
+        description="Sets updates, what an agent may do, backups and rules on several stacks at once."
       >
         <div className="space-y-4 text-xs">
           <div className="space-y-1.5">
@@ -82,7 +83,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
 
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1">
-              <label htmlFor="bulk-tier" className="font-medium text-foreground">Update Tier</label>
+              <label htmlFor="bulk-tier" className="font-medium text-foreground">Updates</label>
               <select
                 id="bulk-tier"
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
@@ -92,13 +93,13 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
                 <option value="">(unchanged)</option>
                 {TIERS.map((t) => (
                   <option key={t} value={t}>
-                    {t}
+                    {TIER_INFO[t].name} ({t})
                   </option>
                 ))}
               </select>
             </div>
             <div className="space-y-1">
-              <label htmlFor="bulk-api-tier" className="font-medium text-foreground">Agent Level</label>
+              <label htmlFor="bulk-api-tier" className="font-medium text-foreground">What an agent may do</label>
               <select
                 id="bulk-api-tier"
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
@@ -108,7 +109,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
                 <option value="">(unchanged)</option>
                 {API_TIERS.map((t) => (
                   <option key={t} value={t}>
-                    {t}
+                    {LEVEL_INFO[t].name} ({t})
                   </option>
                 ))}
               </select>
@@ -147,7 +148,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
                     }
                   >
                     {active ? '✓ ' : '+ '}
-                    {tag}
+                    {TAG_INFO[tag]?.name ?? tag}
                   </Button>
                 );
               })}

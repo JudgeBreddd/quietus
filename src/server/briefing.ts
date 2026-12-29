@@ -116,7 +116,7 @@ export function parseBriefing(said: string): Pick<Briefing, 'verdict' | 'why' | 
 }
 
 /** What GitHub has: the releases, and open issues that name the new version. A failed read is said, never taken for "none". */
-async function fromGithub(repo: string, version: string | null): Promise<{ releases: Release[] | null; issues: string[] | null }> {
+export async function fromGithub(repo: string, version: string | null): Promise<{ releases: Release[] | null; issues: string[] | null }> {
   const get = async (url: string): Promise<unknown> => {
     const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Quietus-Release-Preview' }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
     return res?.ok ? res.json().catch(() => null) : null;

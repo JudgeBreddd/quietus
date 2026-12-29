@@ -32,6 +32,12 @@ export interface BackgroundDeps {
   checkFloatingTags: () => Promise<unknown>;
   /** One automatic update briefing, when the owner switched them on and one is due. */
   briefingTick: () => Promise<unknown>;
+  /** Settles when every app whose move was cut off is whole again (index.ts): the sweep would remove the helpers it uses. */
+  movesWhole: Promise<unknown>;
+  /** 0.3.0: the moves that are due, in each stack's update window. */
+  moveTick: () => Promise<unknown>;
+  /** 0.3.0: the look a day after a move, and undo copies past their time. */
+  moveDaily: () => Promise<unknown>;
 }
 
 /**
@@ -54,7 +60,7 @@ export function schedulersOff(env: NodeJS.ProcessEnv = process.env): boolean {
  * label, and could be the running restore of another Quietus: only a default install removes those, as it always
  * did), no rehearsal or sandbox startup sweep, no health monitor (its discovery sync and its Docker event listener go with it: the stack list changes only on
  * POST /stacks/sync), no queue worker (a queued agent job stays pending), no backup or update-window scheduler, no
- * WUD sync, no floating-tag check, no stats refresh, no weekly digest, no update briefing. Unset, empty or `on`: all of it, as before (`off` is what
+ * WUD sync, no floating-tag check, no stats refresh, no weekly digest, no update briefing, no move of an app's data. Unset, empty or `on`: all of it, as before (`off` is what
  * `schedulersOff` read).
  */
 export async function startBackground(d: BackgroundDeps, off: boolean): Promise<void> {
@@ -71,6 +77,7 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   );
   // Rehearsal startup sweep (spec § a11): labelled leftovers of a run this process no longer has.
   void (async () => {
+    await d.movesWhole;
     const store = new RehearsalStore(d.db.sqlite);
     const image = await defaultSelfImage(d.run).catch(() => '');
     const current = d.db.getSettings().rehearsalDir ?? '';
@@ -96,6 +103,9 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   // C03: floating tags against their registries, hourly (HEAD requests; Docker Hub does not count them as pulls).
   setTimeout(() => void d.checkFloatingTags().catch(() => undefined), 30_000);
   setInterval(() => void d.checkFloatingTags().catch(() => undefined), 60 * 60_000);
+  const moved = (p: Promise<unknown>) => void p.catch((e: Error) => console.warn(`[quietus] moves: ${e.message}`));
+  setInterval(() => moved(d.moveTick()), d.windowTickMs ?? 15 * 60_000);
+  setInterval(() => moved(d.moveDaily()), 60 * 60_000);
   setInterval(() => void d.briefingTick().catch((e: Error) => console.warn(`[quietus] update briefing: ${e.message}`)), 60 * 60_000);
   // U05: the weekly digest, when it is switched on and due.
   setInterval(() => void digestTick(d.db).catch((e: Error) => console.warn(`[quietus] weekly summary: ${e.message}`)), 60 * 60_000);

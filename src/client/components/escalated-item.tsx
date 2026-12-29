@@ -37,12 +37,12 @@ export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise
             {q.stackName}
           </a>
           <Badge variant="outline">{q.kind}</Badge>
-          <Badge variant="destructive">escalated</Badge>
+          <Badge variant="destructive">not solved</Badge>
         </div>
         <div className="flex items-center gap-1">
           <span className="text-[0.75rem] text-muted-foreground">{formatRelative(q.createdAt)}</span>
           <Button size="sm" variant="ghost" aria-label="Dismiss" title="Dismiss (the work log keeps it)" disabled={busy !== null} onClick={() => void act('dismiss')}>
-            {busy === 'dismiss' ? 'Dismissing...' : <X className="h-3.5 w-3.5" />}
+            {busy === 'dismiss' ? 'Dismissing...' : <><X className="h-3.5 w-3.5" /> Dismiss</>}
           </Button>
         </div>
       </div>
@@ -52,6 +52,7 @@ export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void act('retry')}>
           {busy === 'retry' ? 'Retrying...' : 'Retry'}
         </Button>
+        <span className="self-center text-muted-foreground">Retry: the agent tries again, on your AI plan. Dismiss: you leave it; the work log keeps it.</span>
       </div>
       {error && (
         <p role="alert" className="text-danger">

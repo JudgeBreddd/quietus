@@ -2,7 +2,7 @@
 
 **Updates your Docker Compose stacks the way you would by hand: back up, swap, check, and put everything back if it breaks. It alerts you only when it needs you.**
 
-![The Quietus overview: 34 stacks healthy, one job that needs a person, and new stacks waiting for an update policy](docs/images/overview.png)
+![The Quietus overview: four lines that need a person, each with the reason and a button](docs/images/overview.png)
 
 ## Why it's worth it
 
@@ -75,27 +75,27 @@ new version found ──► policy for this stack? ──► wait, ask, or go
 | Policy | What happens when an update appears |
 |---|---|
 | `unassigned` | Nothing. You see it in the inbox |
-| `auto-all` | Every update is applied, major versions too. Only a new major of a **database** waits for you |
+| `auto-all` | Every update is applied, major versions too. If the data has to change, as with a new Postgres major, Quietus [moves it](docs/moves.md) |
 | `auto-minor` | Patch and minor updates are applied. A major one, or a new image of a tag like `latest`, goes to the agent queue |
-| `agent-only` | Every update goes to the agent queue; **Update Now** installs one yourself |
+| `agent-only` | Every update goes to the agent queue; **Update now** installs one yourself |
 | `pinned` | Never updated |
 
 The **agent queue** is a list of jobs that need judgment. If you set up an agent, it takes them one at a time. If you don't, Quietus marks the job as needing you, sends the alert, and you press Update yourself when you're ready.
 
-**A new major version of a database never installs by itself**, on any policy. A new Postgres major can't read the old one's files, so the update goes to the agent queue. A database on a tag like `latest` waits too, because nothing in that tag says how big the step is.
+**A new major version of a database is never a plain image swap**, on any policy, because it can't read the old one's files. For Postgres, Quietus can [move the data](docs/moves.md): it tries the move on a copy, compares every table, and only then does it for real. It does this by itself on `auto-all`, and when you press **Move now** on the others. It needs a rehearsal folder in Settings. Other databases go to the agent queue, and so does one on a tag like `latest`, because nothing in that tag says how big the step is.
 
 Tags add to the policy. Set them on the stack's page:
 
 | Tag | Effect |
 |---|---|
-| `protected` | For data you can't lose. No automatic updates, and no agent works on it; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
+| `protected` | For data you can't lose. No automatic updates, except a [data move](docs/moves.md) if you set it to `auto-all`. No agent works on the running app; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
 | `shadow-dry-run` | First boots the new image in an isolated network, with your folders read-only. If it fails, the running stack is not touched |
 | `window:02-05` | Automatic updates run only between these hours (set `TZ` on the container, or it is UTC) |
 | `blue-green` | For apps without data: skips the backup, so the update is quicker (`protected` overrides this). Despite the name, two versions never run side by side |
 | `backup:skip=<path or volume>` | Leaves a large folder, such as a media library, out of backups |
 | `no-auto-heal` | Quietus never queues a repair for this stack |
 
-![A stack's page: its containers, update policy, tags and the agent's permission level](docs/images/stack.png)
+![A stack's page: one sentence on how it is doing, one main button, and the update policy in plain words](docs/images/stack.png)
 
 **Also in the box:** skip a version with your reason and a date to look again; have an agent [read up on an update](docs/agents.md#update-briefings) before you install it; switch `latest` to the version it really runs; start, stop and recreate stacks; edit compose and `.env` files with a snapshot before each save; read logs; change labels across many stacks with a preview; keep a stack's policy in its own compose file with [labels](docs/configuration.md#settings-in-your-compose-file); clean up unused images; scheduled backups; alerts straight to your phone or browser, or through Discord, ntfy, Gotify, Apprise or a JSON webhook; a heartbeat, so your uptime monitor tells you if Quietus itself stops; an optional weekly summary of what it did; an operator API with scoped keys; and a work log of every change and who or what made it.
 
@@ -104,6 +104,7 @@ Tags add to the policy. Set them on the stack's page:
 | Read | For |
 |---|---|
 | [Backups and restores](docs/backups.md) | What is saved, how it is checked, size limits, Restic |
+| [Moves](docs/moves.md) | Updates that change an app's data: how they are tried, undone, and what they can't do yet |
 | [Protected stacks](docs/protected-stacks.md) | What is refused, trusted writers, what is not guarded |
 | [Agents](docs/agents.md) | Turning the agent on, permission levels, the sandbox, what is redacted |
 | [Configuration](docs/configuration.md) | Every environment variable, WUD and DIUN, reverse proxies, socket proxy, image tags |
@@ -112,9 +113,9 @@ Tags add to the policy. Set them on the stack's page:
 
 ## Status and known gaps
 
-Version 0.2.3. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
+Version 0.3.0. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
 
-**Tested:** every change runs about 2,100 unit tests, 228 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
+**Tested:** every change runs about 2,300 unit tests, 234 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
 
 **Known gaps:**
 

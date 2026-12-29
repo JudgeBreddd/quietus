@@ -29,6 +29,10 @@ const WORDS = {
   'no-room': ['problems', 'An update waits: the backup disk is too full'],
   'backup-failed': ['problems', 'A backup could not be restored. This stack needs you'],
   approval: ['approvals', 'An update waits for your approval'],
+  // 0.3.0: a move is rare and the app was down for it, so it is said even with the everyday successes off.
+  moved: ['approvals', 'Its data moved to a new version, and it is healthy'],
+  'move-undone': ['problems', 'A move was undone. The old version runs again, nothing lost'],
+  'long-wait': ['approvals', 'An update has waited two weeks for you'],
   updated: ['successes', 'Updated and healthy'],
   fixed: ['successes', 'Fixed by the agent and healthy again'],
 } as const satisfies Record<string, readonly [PushSwitch, string]>;

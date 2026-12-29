@@ -3,6 +3,14 @@
 @import "./themes/sisyphus.css";
 @import "./themes/solid-glass.css";
 
+/* `dark:` follows the theme the app shows, not the setting of the computer. */
+@custom-variant dark (&:is(.dark *));
+
+/* The library's red button under the mouse: its 30% tint leaves its own red text under 4.5 contrast on a dark theme. */
+.dark [data-slot="button"][data-variant="destructive"]:hover {
+  background-color: color-mix(in oklab, var(--destructive) 20%, transparent);
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

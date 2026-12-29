@@ -174,6 +174,8 @@ export function defaultSettings(): QuietusSettings {
     rehearsalCopyMaxMb: 5000,
     rehearsalSettleMaxS: 300,
     rehearsalFastfailS: 30,
+    moveScanDirs: [],
+    moveOutsideOk: [],
     rehearsalAllowHosts: [...DEFAULT_ALLOW_HOSTS],
     rehearsalNetworkDefault: 'sealed',
     rehearsalSecretNames: DEFAULT_SECRET_NAMES,

@@ -72,7 +72,7 @@ async function apiFetch<T>(url: string, init?: RequestInit, asked: ReadonlySet<s
     sessionEnded?.();
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; volumes?: string[]; stack?: string; action?: string; step?: number; of?: number; needsApproval?: boolean; recipeId?: string };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; volumes?: string[]; stack?: string; action?: string; step?: number; of?: number; needsApproval?: boolean; recipeId?: string; status?: { message?: string } };
     // C02: a protected stack needs its name typed; one dialog for every route, then the same request with the name
     // in the X-Confirm-Name header (never the URL: URLs land in proxy and browser logs). Asked once per stack: an
     // image several protected stacks use asks for each, and the header carries every typed name, comma-separated.
@@ -87,7 +87,7 @@ async function apiFetch<T>(url: string, init?: RequestInit, asked: ReadonlySet<s
     }
     // `code` names a refusal the UI can act on (e.g. 'foreign-volumes': ask, then resend confirmVolumes: volumes).
     // C04 UI review P1-1: needsApproval and recipeId say which recipe the approval screen must show (a 409 of the click).
-    throw Object.assign(new Error(body.error || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
+    throw Object.assign(new Error(body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
   }
   return res.json() as Promise<T>;
 }

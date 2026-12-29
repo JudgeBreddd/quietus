@@ -19,6 +19,14 @@ const check = (ok, name, detail = '') => {
   if (!ok) failed++;
 };
 
+// Opens a stack's page and the folded choices of its waiting updates: Update, Rehearse and the badges are in there.
+const openStack = async (page, name) => {
+  await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
+  await page.getByTitle(name, { exact: true }).first().click();
+  await page.getByTestId('more-actions').waitFor({ timeout: 15_000 });
+  for (const o of await page.getByTestId('update-options').all()) if (!(await o.evaluate((el) => el.open))) await o.locator('summary').first().click();
+};
+
 // curl's Netscape jar: domain, flag, path, secure, expiry, name, value (HttpOnly lines carry a #HttpOnly_ prefix).
 const cookies = fs
   .readFileSync(jar, 'utf8')
@@ -46,9 +54,8 @@ try {
         await ctx.addCookies(cookies);
         const page = await ctx.newPage();
         await page.goto(base, { waitUntil: 'networkidle' });
-        await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
-        await page.getByTitle(name, { exact: true }).first().click();
-        const current = page.getByText(/^Current: /).first();
+        await openStack(page, name);
+        const current = page.getByTestId('more-actions');
         await current.waitFor({ timeout: 15_000 });
         const note = page.getByTestId('floating-note');
         if (floats) {
@@ -80,7 +87,7 @@ try {
     console.log(failed ? `FAILED ${failed}` : 'ALL PASS');
     process.exit(failed ? 1 : 0);
   }
-  // REGISTRY=1 (C03, check-floating.sh): a registry pending update with its digest. The row shows Latest and an
+  // REGISTRY=1 (C03, check-floating.sh): a registry pending update with its digest. The row says New build and has an
   // enabled Update, no hold line, everything inside its card and the viewport.
   if (process.env.REGISTRY) {
     for (const [w, h] of [[1440, 900], [390, 844]]) {
@@ -88,15 +95,14 @@ try {
       await ctx.addCookies(cookies);
       const page = await ctx.newPage();
       await page.goto(base, { waitUntil: 'networkidle' });
-      await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
-      await page.getByTitle(stack, { exact: true }).first().click();
+      await openStack(page, stack);
       const upd = page.getByTestId('update-button');
       await upd.waitFor({ timeout: 15_000 });
       await upd.scrollIntoViewIfNeeded();
       check(await upd.isEnabled(), `${w}: Update is enabled on a registry pending update with a digest`, (await upd.innerText()).trim());
       check((await page.getByTestId('update-hold').count()) === 0, `${w}: no hold line on it`);
-      const latest = page.getByText(/^Latest: latest$/).first();
-      check(await latest.isVisible(), `${w}: the row shows Latest: latest`);
+      const latest = page.getByText('New build of latest', { exact: true }).first();
+      check(await latest.isVisible(), `${w}: the row says New build of latest`);
       const card = await upd.evaluate((el) => el.parentElement?.closest('.rounded-md, .rounded-lg, .rounded-xl')?.getBoundingClientRect().right ?? window.innerWidth);
       const ub = await upd.boundingBox();
       check(ub !== null && ub.x >= 0 && ub.x + ub.width <= Math.min(card, w) + 1, `${w}: Update button inside its card`, ub ? `right ${Math.round(ub.x + ub.width)} card right ${Math.round(card)}` : 'no box');
@@ -167,15 +173,14 @@ try {
         await ctx.close();
         continue;
       }
-      await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
-      await page.getByTitle(stack, { exact: true }).first().click();
+      await openStack(page, stack);
       const upd = page.getByTestId('update-button');
       await upd.waitFor({ timeout: 15_000 });
       if (stage === 'none') {
         const none = page.getByTestId('rehearsal-none');
         await none.waitFor({ timeout: 15_000 });
         await none.scrollIntoViewIfNeeded();
-        check((await none.innerText()).trim() === 'Not rehearsed', `${w}: the row says Not rehearsed`);
+        check((await none.innerText()).trim() === 'Not tried yet', `${w}: the row says Not tried yet`);
         check((await page.getByTestId('rehearsal-badge').count()) === 0, `${w}: no result badge without a rehearsal`);
         await fits(page, w, 'not rehearsed');
         await page.screenshot({ path: path.join(out, `c04-ui-not-rehearsed-${w}.png`) });
@@ -273,8 +278,7 @@ try {
       await ctx.addCookies(cookies);
       const page = await ctx.newPage();
       await page.goto(base, { waitUntil: 'networkidle' });
-      await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
-      await page.getByTitle(stack, { exact: true }).first().click();
+      await openStack(page, stack);
       const hold = page.getByTestId('recipe-hold');
       await hold.waitFor({ timeout: 15_000 });
       await hold.scrollIntoViewIfNeeded();
@@ -301,11 +305,10 @@ try {
     await ctx.addCookies(cookies);
     const page = await ctx.newPage();
     await page.goto(base, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Stacks', exact: true }).first().click();
-    await page.getByTitle(stack, { exact: true }).first().click();
+    await openStack(page, stack);
     const btn = page.getByTestId('rehearse-button');
     await btn.waitFor({ timeout: 15_000 });
-    check((await btn.textContent())?.trim() === 'Rehearse', `${w}: Rehearse button on the pending update row`, `text "${(await btn.textContent())?.trim()}"`);
+    check((await btn.textContent())?.trim() === 'Try it on a copy', `${w}: Try it on a copy button on the pending update row`, `text "${(await btn.textContent())?.trim()}"`);
     const badge = page.getByTestId('rehearsal-badge');
     if (first) {
       check((await badge.count()) === 0, `${w}: no badge before the first rehearsal`);

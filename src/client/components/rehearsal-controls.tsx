@@ -101,7 +101,7 @@ export function RehearsalControls({ stack, pending, disabled }: { stack: string;
       <Button
         size="sm"
         variant="outline"
-        className="h-6 px-2 text-[0.75rem]"
+        className="w-full"
         data-testid="rehearse-button"
         disabled={disabled || starting || runningId !== null}
         title={
@@ -111,7 +111,7 @@ export function RehearsalControls({ stack, pending, disabled }: { stack: string;
         }
         onClick={() => void start()}
       >
-        {starting ? 'Starting...' : req.dryRun ? 'Dry run' : 'Rehearse'}
+        {starting ? 'Starting...' : req.dryRun ? 'Test a copy' : 'Try it on a copy'}
       </Button>
       {badge && row && (
         <button type="button" className="max-w-full cursor-pointer" data-testid="rehearsal-badge" title="Open the rehearsal report" onClick={() => setOpen(true)}>
@@ -127,7 +127,7 @@ export function RehearsalControls({ stack, pending, disabled }: { stack: string;
           data-testid="rehearsal-none"
           title="No rehearsal of this service yet. An update replays a recipe on live only after a rehearsal of exactly this update passed on a copy."
         >
-          Not rehearsed
+          Not tried yet
         </Badge>
       )}
       {why && (
