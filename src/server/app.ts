@@ -10,7 +10,7 @@ import type { MeResponse, OverviewResponse, QueueResponse, SettingsResponse, Set
 import type { ContainerRecord, FleetStatsSnapshot, ProviderEntry, HostImageInfo, HostImageStatus, OrphanVolumeInfo, PendingUpdate, StackImageInfo, StackRecord, WatcherKind } from '../shared/types.js';
 import { createAgentApiRouter } from './agent-api.js';
 import { createAgentRehearsalRouter } from './agent-rehearsal-api.js';
-import { AgentSessions, type SandboxRunner } from './agent-session.js';
+import { AgentSessions, type SandboxRunner, usableProviders } from './agent-session.js';
 import { clearSessionCookie, hashPassword, loginClient, loginPace, LoginThrottle, requireAuth, resolveAuthenticatedUser, setSessionCookie, verifyPassword } from './auth.js';
 import { BackupManager, clearHold } from './backups.js';
 import { Briefings } from './briefing.js';
@@ -45,6 +45,13 @@ import { WorkQueueWorker } from './queue.js';
 import { dockerCli } from './rehearsal/helper.js';
 import { RecipeStore } from './rehearsal/recipe.js';
 import { createRehearsalRoutes } from './rehearsal/routes.js';
+import { MoveManager } from './moves/manager.js';
+import { createAgentMoveRouter } from './moves/agent-api.js';
+import { moveNotes } from './moves/notes.js';
+import { MoveScheduler, wantsMove } from './moves/scheduler.js';
+import { moveMessages } from './moves/messages.js';
+import { MoveStore } from './moves/store.js';
+import { releaseLink, restoredBackup } from './moves/facts.js';
 import { LOCK_KEY, RehearsalRunner, checkRehearsalDir, defaultSelfImage } from './rehearsal/runner.js';
 import { RehearsalStore } from './rehearsal/store.js';
 import { sablierUrlRefusal } from './sablier.js';
@@ -61,7 +68,7 @@ import { activeSkip, fixBeforeMajor, readTag, type ReadTag, stillSkipped, tagMov
 import { checkContainerFloating, type FloatingCheck, imageFloats, type ImageRef, indexDigests, indexVersion, limitConcurrency, parseImageRef, recordFloatingChecks, remoteDigest, type RemoteDigest } from './registry.js';
 import { databaseHold } from './database-guard.js';
 import { containerDbKind } from './rehearsal/mounts.js';
-import { decideUpdateAction, detectInstalledWatchers, fetchReleaseNotesPreview, fetchWudUpdates, isWithinUpdateWindow, type NormalizedWatcherEvent, parseWatcherPayload } from './watchers.js';
+import { decideUpdateAction, detectInstalledWatchers, fetchReleaseNotesPreview, fetchWudUpdates, isWithinUpdateWindow, type NormalizedWatcherEvent, parseWatcherPayload, type UpdateActionDecision } from './watchers.js';
 import { redactSecrets } from '../shared/redact.js';
 import { stackRedactor } from './known-secrets.js';
 import { whyOf } from './why.js';
@@ -371,7 +378,7 @@ export function createApp(deps: AppDeps) {
             events.broadcast('state', { at: Date.now() });
           });
       }
-    } else if (decision === 'queue-agent') {
+    } else if (forAgent(decision)) {
       db.queueAgentUpdate(stack.name, serviceName, ev);
     }
 
@@ -386,6 +393,12 @@ export function createApp(deps: AppDeps) {
   // C05 part 2: the agent sessions are built with the rehearsal runner below; the router reads them when a request comes.
   let agentSessions: AgentSessions | undefined;
   app.route('/api/agent-rehearsal', createAgentRehearsalRouter({ db, docker, worker, stacksDir: cfg.stacksDir, sessions: () => agentSessions }));
+  // 0.3.0: an agent that looks for a move; the same kind of token, its own two containers.
+  let moves: MoveManager | undefined;
+  let moveScheduler: MoveScheduler | undefined;
+  /** With moves off (no rehearsal folder) a database's new major goes to the agent, as before 0.3.0. */
+  const forAgent = (d: UpdateActionDecision): boolean => d === 'queue-agent' || (d === 'move' && (!moveScheduler || moveScheduler.off() !== null));
+  app.route('/api/agent-move', createAgentMoveRouter({ worker, sessions: () => moves?.sessions }));
 
   // External Operator API (disabled by default; SHA-256 scoped API keys)
   app.route('/api/v1', createOperatorApiRouter({ db, docker, events, stacksDir: cfg.stacksDir, locks }));
@@ -498,7 +511,8 @@ export function createApp(deps: AppDeps) {
       // c04-ui round 2 P3: the button's label (Review and approve) reads this; the click's 409 decides.
       const pendingUpdates = (s.pendingUpdates ?? []).map((p) => {
         const held = databaseHold(s, p);
-        return { ...p, ...(updater.recipeCosts(s.name, p.serviceName) ? { recipeCosts: true } : {}), ...(held ? { databaseHold: held } : {}) };
+        const wait = moveScheduler?.wait(s, p);
+        return { ...p, ...(updater.recipeCosts(s.name, p.serviceName) ? { recipeCosts: true } : {}), ...(held ? { databaseHold: held } : {}), ...(wait ? { wait } : {}), ...(moveScheduler && !moveScheduler.off() && wantsMove(s, p) ? { move: true } : {}) };
       });
       return {
         ...s,
@@ -851,11 +865,19 @@ export function createApp(deps: AppDeps) {
       // U04: the same on auto-all, for a database whose tags do not say; one whose tags prove a new major is not.
       const unclassifiedClick =
         (stack.tier === 'auto-minor' || stack.tier === 'auto-all') && pending.semverDiff === 'unknown' && databaseHold(stack, { ...pending, newTag }) !== 'major';
-      toAgent = (decision === 'queue-agent' && !unclassifiedClick) || (pending.semverDiff === 'major' && stack.tier !== 'auto-all');
+      toAgent = (forAgent(decision) && !unclassifiedClick) || (pending.semverDiff === 'major' && stack.tier !== 'auto-all');
     }
     // 0.2.2: a click swaps the image, which a database's new major does not survive, so no click installs one, whatever
     // the policy; and no agent works on a protected stack, so sending it there is refused, not "routed".
     const dbMajor = Boolean(pending) && databaseHold(stack, { ...pending!, newTag }) === 'major';
+    // 0.3.0: it is moved instead. A protected app asks for its name, and a backup of it that was restored once.
+    if (pending && !stack.hold && wantsMove(stack, { ...pending, newTag }) && moveScheduler && !moveScheduler.off()) {
+      const no = await adminGuard(c, stack, 'update');
+      if (no) return no;
+      const why = moveScheduler.start(stack, { ...pending, newTag });
+      if (why) return c.json({ error: why }, 409);
+      return c.json({ ok: true, moving: true, message: `Quietus tries moving ${serviceName} to ${newTag} on a copy first. ${stack.name} is stopped only for the real move.` });
+    }
     if (!stack.hold && dbMajor && !toAgent) {
       return c.json({ error: `${serviceName} is a database, and ${newTag} is a new major version: its data has to be moved, not only its image. Quietus does not install it with a click.` }, 409);
     }
@@ -2040,7 +2062,7 @@ export function createApp(deps: AppDeps) {
         // Agent-only: asked on every sync until a queue item for this service and tag exists, not only when the tag is
         // new: db.enqueue folds this into another service's pending item (one active item per stack and kind), which
         // would otherwise lose it.
-        if (updatedStack && notFailed && !isNewTag && decideUpdateAction(updatedStack, ev) === 'queue-agent') {
+        if (updatedStack && notFailed && !isNewTag && forAgent(decideUpdateAction(updatedStack, ev))) {
           db.queueAgentUpdate(updatedStack.name, serviceName, ev);
         }
         if (isNewTag && updatedStack && notFailed) {
@@ -2066,7 +2088,7 @@ export function createApp(deps: AppDeps) {
             } else {
               toRun.set(updatedStack.name, [...(toRun.get(updatedStack.name) ?? []), { serviceName, ev }]);
             }
-          } else if (decision === 'queue-agent') {
+          } else if (forAgent(decision)) {
             db.queueAgentUpdate(updatedStack.name, serviceName, ev);
           }
         }
@@ -2557,6 +2579,49 @@ export function createApp(deps: AppDeps) {
     });
   // C05 part 2: an agent's sandbox calls Quietus by its alias on the sandbox network, as the queue worker's does.
   agentSessions = new AgentSessions({ runner: rehearsalRunner, worker, recipes, db, apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}` });
+  const moveStore = new MoveStore(db.sqlite);
+  const agentsFor = (clicked: boolean) => (clicked || db.getSettings().agentOnFailedUpdate ? usableProviders(db.getSettings()) : []);
+  const say = moveMessages({ updater, getStack: (n) => db.getStack(n) ?? undefined, uiUrl: cfg.publicUrl });
+  moves = new MoveManager({
+    checkFailed: say.checkFailed,
+    recovered: say.recovered,
+    run: dockerCli,
+    settle: (names, services, maxS) => rehearsalRunner.settle(names, services, maxS),
+    locks,
+    store: moveStore,
+    stacksDir: cfg.stacksDir,
+    getStack: (n) => db.getStack(n) ?? undefined,
+    listStacks: () => db.listStacks(),
+    worker,
+    settings: () => db.getSettings(),
+    selfImage: () => defaultSelfImage(dockerCli),
+    get owner() {
+      return instanceId(sandboxDataDir());
+    },
+    apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}`,
+    releaseNotes: (s, service, from, to) => moveNotes(from, to, s.containers.find((x) => x.serviceName === service)?.labels['org.opencontainers.image.source']),
+    log: (row, outcome, summary, details) => void db.addWorkLog({ queueId: null, stackName: row.stack, actor: 'quietus', provider: null, outcome: outcome === 'resolved' ? 'updated' : outcome, summary, details }),
+  });
+  moveScheduler = new MoveScheduler({
+    manager: moves,
+    store: moveStore,
+    getStack: (n) => db.getStack(n) ?? undefined,
+    listStacks: () => db.listStacks(),
+    settings: () => db.getSettings(),
+    providers: agentsFor,
+    digest: (image) => remoteDigest(parseImageRef(image)),
+    moved: (row) => {
+      db.clearPendingUpdate(row.stack, row.service);
+      // The old image cannot read the moved data: no one-click way back to it.
+      db.setPreviousImage(row.stack, row.service, null);
+      say.moved(row);
+    },
+    undone: say.undone,
+    backupNot: (name) => restoredBackup(db.listBackups(name)),
+    link: (s, p) => releaseLink(s.containers.find((x) => x.serviceName === p.serviceName), p.newTag),
+    longWait: say.longWait,
+    changed: () => events.broadcast('state', { at: Date.now() }),
+  });
   // Every mutating rehearsal route asks C02's adminGuard first (protected-routes.test.ts runs the recipe rows).
   uiApi.route('/', createRehearsalRoutes({ runner: rehearsalRunner, store: rehearsals, recipes, locks, guard: adminGuard, agents: agentSessions, getStack: (n) => db.getStack(n), onError: (id, e) => console.error(`[quietus] rehearsal ${id}: ${(e as Error).message}`) }));
 
@@ -2568,5 +2633,5 @@ export function createApp(deps: AppDeps) {
 
   /** Every registered handler and middleware (method ALL = `.use`), straight from Hono. */
   const routes = (): Array<{ method: string; path: string }> => app.routes.map((r) => ({ method: r.method, path: r.path }));
-  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, loginThrottle };
+  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, loginThrottle, moves, moveScheduler };
 }

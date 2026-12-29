@@ -60,7 +60,7 @@ export function StackTools({ stack, busy }: { stack: StackRecord; busy: boolean 
       </div>
       {why && (
         <ul data-testid="why-result" className="space-y-2">
-          {why.length === 0 && <li>This stack has no containers. Use Up / Recreate to make them.</li>}
+          {why.length === 0 && <li>This stack has no containers. Press Start to make them.</li>}
           {why.map((c) => (
             <li key={c.name} className="break-words">
               <span className="font-mono font-medium">{c.name}</span> <span className="text-muted-foreground">({c.state})</span>

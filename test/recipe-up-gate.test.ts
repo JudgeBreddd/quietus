@@ -349,7 +349,15 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     const code = (f: string) => read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
     const UP = /['"`]up['"`]/;
     const server = files.filter((f) => f.startsWith('server/') && UP.test(code(f))).sort();
-    assert.deepEqual(server, ['server/app.ts', 'server/docker.ts', 'server/operator-api.ts', 'server/rehearsal/mounts.ts', 'server/rehearsal/runner.ts']);
+    assert.deepEqual(server, ['server/app.ts', 'server/docker.ts', 'server/moves/engine.ts', 'server/moves/live.ts', 'server/moves/session.ts', 'server/operator-api.ts', 'server/rehearsal/mounts.ts', 'server/rehearsal/runner.ts']);
+    // 0.3.0: engine.ts and session.ts start their own closed stage (project qreh-<id>, buildCopyDefinition), never the app.
+    // live.ts is the one place outside docker.ts that starts a real app: one line, in LiveMoves, under the stack lock.
+    assert.match(code('server/moves/engine.ts'), /const compose = \(\.\.\.a: string\[\]\)[^\n]*d\.run\(\['compose', '-p', project, '-f', file, \.\.\.a\]/);
+    for (const l of code('server/moves/engine.ts').split('\n').filter((x) => UP.test(x))) assert.match(l, /await compose\('up', '-d'/, l);
+    for (const l of code('server/moves/session.ts').split('\n').filter((x) => UP.test(x))) assert.match(l, /'compose', '-p', projectOf\(id\), '-f', file, 'up'/, l);
+    assert.equal(code('server/moves/live.ts').split('\n').filter((x) => UP.test(x)).length, 1);
+    assert.deepEqual(where(/new LiveMoves\(/), ['server/moves/manager.ts']);
+    assert.match(code('server/moves/manager.ts'), /withStackLock\(row\.stack, 'move', \(\) => locks\.withGlobalLock\([^\n]*this\.live\.apply\(row\)/);
     for (const f of ['server/app.ts', 'server/operator-api.ts']) {
       for (const l of code(f).split('\n').filter((x) => UP.test(x))) assert.match(l, /op === ['"]up['"]/, `${f}: ${l}`);
     }
@@ -368,8 +376,10 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     // docker.ts: C05 round 5's protected-guard host check (resolveOnHost) and R07's read-only mount reader (mountReader),
     // both Quietus's own image.
     // backup-proof.ts: U03's throwaway database a backup is loaded into, with no network.
-    assert.deepEqual(runs, { 'server/backup-proof.ts': 1, 'server/backups.ts': 1, 'server/docker.ts': 2, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
+    assert.deepEqual(runs, { 'server/backup-proof.ts': 1, 'server/backups.ts': 1, 'server/docker.ts': 2, 'server/moves/engine.ts': 1, 'server/moves/session.ts': 1, 'server/moves/source.ts': 1, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
     for (const f of Object.keys(runs)) for (const l of runLines(f)) assert.doesNotMatch(l, /compose/, `${f}: ${l}`);
+    // 0.3.0: the app's own export, the agent's bench and the old Postgres on a copy: none has a network.
+    for (const f of ['engine', 'session', 'source']) for (const l of runLines(`server/moves/${f}.ts`)) assert.match(l, /'run', .*'--network', 'none'/, l);
     const dockerRuns = runLines('server/docker.ts');
     assert.equal(dockerRuns.filter((l) => /'run', '--rm', '--name', name, '--label', 'quietus\.helper=resolve'/.test(l)).length, 1, dockerRuns.join('\n'));
     assert.equal(dockerRuns.filter((l) => /'--label', `quietus\.helper=\$\{role\}`, '--network', 'none'/.test(l)).length, 1, dockerRuns.join('\n'));

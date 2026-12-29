@@ -30,36 +30,36 @@ export function DocsView() {
 
       <Card>
         <CardHeader>
-          <CardTitle>1. Which Update Tier should I pick?</CardTitle>
+          <CardTitle>1. How much should Quietus update by itself?</CardTitle>
           <CardDescription>Every new container starts in Unassigned so nothing changes until you classify it.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2.5 text-sm">
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
-            <Badge variant="default">auto-all</Badge>
+            <Badge variant="default">Update everything <span className="ml-1 font-mono opacity-70">auto-all</span></Badge>
             <p className="text-xs text-muted-foreground">
-              <strong className="text-foreground">Hands-off utilities:</strong> Quietus automatically updates any new version (patch, minor, or major), except a new major version of a database, which waits for you. Best for stateless tools like Homepage, Node Exporter, cAdvisor, Diun, Socket Proxy, or dashboards you don't store critical data in.
+              <strong className="text-foreground">Hands-off utilities:</strong> Quietus automatically updates any new version (patch, minor, or major). A new major version of a Postgres database is tried on a copy first, then its data is moved; if anything is missing, the old version comes back. Best for stateless tools like Homepage, Node Exporter, cAdvisor, Diun, Socket Proxy, or dashboards you don't store critical data in.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
-            <Badge variant="default">auto-minor</Badge>
+            <Badge variant="default">Small updates only <span className="ml-1 font-mono opacity-70">auto-minor</span></Badge>
             <p className="text-xs text-muted-foreground">
               <strong className="text-foreground">Most everyday apps (recommended default):</strong> Quietus backs up and auto-updates safe bug-fix and minor releases (e.g. <code>2.1.0 → 2.2.0</code>), rolling back if health fails. When a big <strong>major</strong> version drops (<code>2.x → 3.0</code>), it queues a sandboxed AI agent to read release notes, back up, upgrade, and verify. Best for services like n8n, Vaultwarden, Traefik, Pi-hole, Tududi, Home Assistant, Audiobookshelf, Immich, Nextcloud.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
-            <Badge variant="secondary">agent-only</Badge>
+            <Badge variant="secondary">Agent checks each one <span className="ml-1 font-mono opacity-70">agent-only</span></Badge>
             <p className="text-xs text-muted-foreground">
               <strong className="text-foreground">Sensitive apps:</strong> Never auto-updated directly. Every update goes through the sandboxed agent queue with release-note checks, backup, and rollback.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
-            <Badge variant="outline">pinned</Badge>
+            <Badge variant="outline">Never update <span className="ml-1 font-mono opacity-70">pinned</span></Badge>
             <p className="text-xs text-muted-foreground">
               <strong className="text-foreground">Stay put (databases & special pins):</strong> Quietus ignores update alerts for this stack. Best for standalone Postgres, MySQL, Redis, Valkey, or anything locked to a specific version.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
-            <Badge variant="warning">unassigned</Badge>
+            <Badge variant="warning">Only watch <span className="ml-1 font-mono opacity-70">unassigned</span></Badge>
             <p className="text-xs text-muted-foreground">
               <strong className="text-foreground">Inbox (notify-only):</strong> Quietus watches health and shows it on Overview, but will never update or auto-heal it until you assign one of the tiers above.
             </p>
@@ -147,16 +147,16 @@ export function DocsView() {
           </CardHeader>
           <CardContent className="space-y-3 text-xs text-muted-foreground">
             <p>
-              <strong className="text-foreground">How do I pick Update Tiers for my stacks?</strong> Look at the auto-detected statefulness badge next to <em>Update Tier</em> on any stack: use <strong>auto-minor</strong> (or <strong>auto-all</strong> + <code>blue-green</code>) for stateless utilities; <strong>auto-minor</strong> for database/stateful apps (backs up before updating and hands majors to the agent); <strong>agent-only</strong> for critical crown-jewel apps; and <strong>pinned</strong> for game servers or apps you only update manually.
+              <strong className="text-foreground">How do I pick the update level of an app?</strong> Open a stack and look under <em>Updates</em>: one choice is marked <em>Suggested</em>, with the reason. In short: use <strong>auto-minor</strong> (or <strong>auto-all</strong> + <code>blue-green</code>) for stateless utilities; <strong>auto-minor</strong> for database/stateful apps (backs up before updating and hands majors to the agent); <strong>agent-only</strong> for critical crown-jewel apps; and <strong>pinned</strong> for game servers or apps you only update manually.
             </p>
             <p>
-              <strong className="text-foreground">How do I stop or remove one container inside a multi-container stack?</strong> Use the per-container <strong>Stop / Start / Restart</strong> buttons in the stack's <em>Containers &amp; Image Versions</em> list to control a single service. To remove one service permanently, delete or comment it out in <em>Config Files</em>, click <strong>Save &amp; Recreate Stack</strong>, then click <strong>Clean Orphans</strong>.
+              <strong className="text-foreground">How do I stop or remove one container inside a multi-container stack?</strong> An app with more than one part has <strong>Stop / Start / Restart</strong> beside each part. To remove one service permanently, delete or comment it out in <em>Settings files</em>, click <strong>Save &amp; Recreate Stack</strong>, then press <strong>Remove leftovers</strong> under More actions.
             </p>
             <p>
               <strong className="text-foreground">Where do the WUD / DIUN webhook lines go, and how do I see updates right away?</strong> Copy the snippet in <strong>Settings &gt; Pluggable Watcher</strong> into WUD's <code>docker-compose.yml</code> under <code>environment:</code> (or <code>diun.yml</code> for DIUN). To pull all pending updates from WUD immediately without waiting for its next scan, paste <code>http://&lt;host-ip&gt;:&lt;wud-port&gt;</code> (or <code>http://user:pass@&lt;host-ip&gt;:&lt;wud-port&gt;</code> if Basic Auth is enabled) into <strong>WUD REST API URL</strong> and click <strong>Pull from WUD Now</strong>.
             </p>
             <p>
-              <strong className="text-foreground">What do I put in the Host OAuth File Path, and how do I test the agent?</strong> Enter the <em>absolute</em> host path to your CLI credentials folder (expand <code>$HOME/.claude</code>, <code>$HOME/.codex</code>, or <code>$HOME/.gemini</code> to its full path; do not type <code>~</code> or <code>$HOME</code> literally because Docker mounts host paths as-is). To test safely, pick any <strong>L0</strong> or <strong>L1</strong> (read-only) stack, click <strong>Queue Agent</strong>, and watch the run in <strong>Queue &amp; Work Log</strong>.
+              <strong className="text-foreground">What do I put in the Host OAuth File Path, and how do I test the agent?</strong> Enter the <em>absolute</em> host path to your CLI credentials folder (expand <code>$HOME/.claude</code>, <code>$HOME/.codex</code>, or <code>$HOME/.gemini</code> to its full path; do not type <code>~</code> or <code>$HOME</code> literally because Docker mounts host paths as-is). To test safely, pick any <strong>L0</strong> or <strong>L1</strong> (read-only) stack, press <strong>Ask the agent</strong> under More actions, and watch the run in <strong>Queue &amp; Work Log</strong>.
             </p>
             <p>
               <strong className="text-foreground">Where is the "Learn My Stacks" template generator?</strong> Open <strong>Stacks &gt; + New Stack</strong> and click <strong>Generate from My Stacks</strong>. Quietus scans your existing <code>/stacks/*/docker-compose.yml</code> files for your networks, proxy/Sablier labels, timezone, and volume paths. Type your new Stack Name and Image <em>first</em>, then click a template button to pre-fill everything automatically.

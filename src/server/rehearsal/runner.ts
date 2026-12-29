@@ -322,7 +322,7 @@ export async function liveImageRef(run: DockerRun, c: { Image: string; Config: {
 }
 
 /** The stack's compose flags, as a rehearsal and liveProof both read them. */
-function stackComposeArgs(stacksDir: string, stack: StackRecord): string[] {
+export function stackComposeArgs(stacksDir: string, stack: StackRecord): string[] {
   const first = stack.containers[0];
   const composeFile = resolveStackComposePath(stacksDir, stack.name, first?.labels['com.docker.compose.project.config_files']?.split(',')[0] ?? null, stack.composeOverride);
   return composeArgs({ stackName: stack.name, stacksDir, labels: first?.labels, composeFile });

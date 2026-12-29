@@ -8,14 +8,14 @@ import { type ConfirmNameRequest, setConfirmNameAsker } from '@/lib/api';
 /** Guard action (src/server/guard.ts) -> what the dialog says and what its button says. */
 const WORDS: Record<string, { phrase: string; button: string }> = {
   update: { phrase: 'update', button: 'Update' },
-  'compose-up': { phrase: 'start or recreate (compose up)', button: 'Start' },
+  'compose-up': { phrase: 'start', button: 'Start' },
   stop: { phrase: 'stop', button: 'Stop' },
-  down: { phrase: 'take down (compose down)', button: 'Take down' },
-  purge: { phrase: 'purge', button: 'Purge' },
+  down: { phrase: 'remove (its data stays)', button: 'Remove, keep data' },
+  purge: { phrase: 'delete', button: 'Delete app' },
   restore: { phrase: 'restore a backup onto', button: 'Restore' },
   'file-write': { phrase: 'change a file in', button: 'Save file' },
   'image-remove': { phrase: 'remove an image from', button: 'Remove image' },
-  'label-recreate': { phrase: 'recreate', button: 'Recreate' },
+  'label-recreate': { phrase: 'rebuild', button: 'Rebuild' },
   'tag-remove-protected': { phrase: 'remove the protected tag from', button: 'Remove tag' },
   'backup-policy': { phrase: 'change the backup schedule or keep fewer restore points of', button: 'Save' },
 };

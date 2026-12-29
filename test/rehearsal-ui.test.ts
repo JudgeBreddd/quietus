@@ -73,11 +73,11 @@ test('a registry pending update (heldReason) shows its held sentence on the row 
   for (const tier of ['auto-all', 'auto-minor'] as const) {
     const note = tierNote(registry, tier, 'Base.');
     assert.match(note, /floating tag latest/);
-    assert.doesNotMatch(note, /will run|Update Now/);
+    assert.doesNotMatch(note, /will run|Update now/i);
   }
   // A watcher's pending update keeps its note; a recipe hold keeps its own sentence.
   assert.equal(pendingHoldText({}), null);
-  assert.equal(tierNote({ newTag: '1.2' }, 'auto-all', 'Base.'), 'Base. Pending update (1.2) will run on the next 15m check, or click Update Now.');
+  assert.equal(tierNote({ newTag: '1.2' }, 'auto-all', 'Base.'), 'Base. Pending update (1.2) will run on the next 15m check, or press Update now.');
   assert.equal(tierNote({ newTag: '1.2' }, 'pinned', 'Base.'), 'Base.');
   assert.equal(tierNote(null, 'auto-all', 'Base.'), 'Base.');
   const recipeHold = { reason: 'stale', wayOut: ['delete' as const], at: '2026-12-10T10:00:00.000Z' };

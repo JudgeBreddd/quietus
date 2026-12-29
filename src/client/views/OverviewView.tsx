@@ -2,7 +2,6 @@ import { lazy, type ReactNode, Suspense, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Layers, ShieldCheck, Sparkles } from 'lucide-react';
 import { configuredChannels } from '@shared/alert-channels';
 import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, StackRecord, UpdateTier, WorkLogEntry } from '@shared/types';
-import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,15 +13,12 @@ import { SkippedUpdateRow } from '@/components/skipped-update';
 import { activeSkips, reviewDue } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
 import { actorLabel, backupNotes, formatBytes, formatRelative } from '@/lib/utils';
+import { needsYou } from '@/lib/needs-you';
+import { NeedsYou } from './NeedsYou';
+import { TIER_INFO } from './stacks/choices';
 import { getStackStatus, issueContainers, suggestedTierId } from './stacks/shared';
 
 const INBOX_TIERS: UpdateTier[] = ['auto-all', 'auto-minor', 'agent-only', 'pinned'];
-const TIER_MEANING: Record<string, string> = {
-  'auto-all': 'installs every update on its own, major versions too (except a database\'s).',
-  'auto-minor': 'installs patch and minor updates with a backup; a major waits for an agent.',
-  'agent-only': 'an agent handles every update, with release notes and a backup.',
-  pinned: 'never updated; update alerts are ignored.',
-};
 const INBOX_FIRST = 6;
 
 // X15: recharts is its own file, fetched after the Overview first renders, not with the first page.
@@ -84,6 +80,7 @@ export function OverviewView(props: {
   // The same three states the Queue page lists as active work.
   const activeCount = activeQueue.filter((q) => q.status !== 'escalated').length;
   const allQuiet = issueStacks.length === 0 && escalated.length === 0;
+  const needs = needsYou({ stacks, queue: activeQueue, metrics, settings, newApps: unassigned.filter((s) => s.composeFile !== null && !s.labelFields?.tier) });
   const headline = allQuiet
     ? 'Silence is operational.'
     : [
@@ -161,30 +158,6 @@ export function OverviewView(props: {
               {looseBad.length > 0 ? `; not running cleanly: ${looseBad.map((s) => s.name).join(', ')}` : '; all running cleanly'}.
             </p>
           )}
-          {metrics.backupPileUp.length > 0 && (
-            <div data-testid="backup-pile-up" role="alert" className="mt-2 rounded-md border border-danger bg-danger/10 p-3 text-sm text-danger">
-              <div className="flex items-center gap-2 font-semibold">
-                <AlertTriangle className="h-4 w-4" />
-                Old backups are not being removed
-              </div>
-              <p className="mt-1">
-                More than 5 kept for:{' '}
-                {metrics.backupPileUp
-                  .map((p) => `${p.stack} (${p.records} restore points${p.snapshots === null ? '' : `, ${p.snapshots} Restic snapshots`})`)
-                  .join(', ')}
-                . They keep using disk until fixed; the work log says why the prune did not remove them.
-              </p>
-            </div>
-          )}
-          {metrics.notifyFailing.length > 0 && (
-            <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-danger">
-              <AlertTriangle className="h-4 w-4" />
-              Alerts are not reaching {metrics.notifyFailing.join(' or ')}: the last one failed.
-              <Button variant="outline" size="sm" onClick={() => onNavigate('settings')}>
-                Check in Settings
-              </Button>
-            </p>
-          )}
         </div>
         <div className="flex items-center gap-2">
           <Badge variant={allQuiet ? 'success' : 'destructive'}>
@@ -200,6 +173,8 @@ export function OverviewView(props: {
       </div>
 
       {settings?.watchOnly && <WatchOnlyBanner onSave={props.onSaveSettings} />}
+
+      <NeedsYou needs={needs} working={stacks.filter((s) => s.activity).map((s) => s.name)} jobs={escalated} onRefresh={onRefresh} onSuggest={acceptAll} />
 
       {/* Unassigned inbox */}
       {showStrip && (
@@ -257,7 +232,7 @@ export function OverviewView(props: {
               <ul className="space-y-0.5 text-xs text-muted-foreground">
                 {INBOX_TIERS.map((t) => (
                   <li key={t}>
-                    <span className="font-medium text-foreground">{t}</span> {TIER_MEANING[t]}
+                    <span className="font-medium text-foreground">{TIER_INFO[t].name}</span> <span className="font-mono">{t}</span>: {TIER_INFO[t].does}
                   </li>
                 ))}
               </ul>
@@ -269,7 +244,7 @@ export function OverviewView(props: {
                 <Button size="sm" onClick={() => void acceptAll()}>
                   Accept all suggestions
                 </Button>
-                <span className="text-xs text-muted-foreground">The highlighted button on each row is the suggestion: databases get agent-only, the rest auto-minor.</span>
+                <span className="text-xs text-muted-foreground">The highlighted button on each row is the suggestion: an agent checks each update of a database, the rest gets small updates only.</span>
               </div>
             )}
             {inboxError && (
@@ -300,7 +275,7 @@ export function OverviewView(props: {
                         data-suggested={tier === suggested ? 'true' : undefined}
                         onClick={() => void onAssignTier(s.name, tier)}
                       >
-                        {tier}
+                        {TIER_INFO[tier].name}
                       </Button>
                     ))}
                   </div>
@@ -407,29 +382,23 @@ export function OverviewView(props: {
               <CardTitle>Live Queue</CardTitle>
               <CardDescription>Jobs waiting for or being worked on by an agent.</CardDescription>
             </div>
-            <DismissAllEscalated count={escalated.length} onRefresh={onRefresh} />
             <Button variant="ghost" size="sm" onClick={() => onNavigate('queue')}>
               View all
             </Button>
           </CardHeader>
           <CardContent className="space-y-2">
-            {activeQueue.length === 0 ? (
-              <p className="text-xs text-muted-foreground">Queue is empty. No agent sessions running.</p>
+            {activeCount === 0 ? (
+              <p className="text-xs text-muted-foreground">Nothing is running or waiting{escalated.length > 0 ? '; what needs you is at the top' : ''}.</p>
             ) : (
-              // the jobs that need the owner come first, so none is hidden behind the first five
-              [...activeQueue.filter((q) => q.status === 'escalated'), ...activeQueue.filter((q) => q.status !== 'escalated')].slice(0, 5).map((q) =>
-                q.status === 'escalated' ? (
-                  <EscalatedItem key={q.id} item={q} onRefresh={onRefresh} />
-                ) : (
-                  <div key={q.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
-                    <div>
-                      <span className="font-medium">{q.stackName}</span>
-                      <span className="ml-2 text-muted-foreground">{q.summary}</span>
-                    </div>
-                    <Badge variant={q.status === 'running' ? 'default' : 'secondary'}>{q.status === 'deferred' && q.deferredUntil ? `deferred until ${new Date(q.deferredUntil).toLocaleString()}` : q.status}</Badge>
+              activeQueue.filter((q) => q.status !== 'escalated').slice(0, 5).map((q) => (
+                <div key={q.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
+                  <div>
+                    <span className="font-medium">{q.stackName}</span>
+                    <span className="ml-2 text-muted-foreground">{q.summary}</span>
                   </div>
-                ),
-              )
+                  <Badge variant={q.status === 'running' ? 'default' : 'secondary'}>{q.status === 'deferred' && q.deferredUntil ? `deferred until ${new Date(q.deferredUntil).toLocaleString()}` : q.status}</Badge>
+                </div>
+              ))
             )}
           </CardContent>
         </Card>
@@ -563,7 +532,7 @@ export function OverviewView(props: {
         {modal === 'backups' && (
           <DialogContent title="Stored Backup Snapshots" description={`${backups.length} snapshot(s) totaling ${formatBytes(metrics.backupTotalBytes)} in /backups.`}>
             {backups.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No backups have been taken yet. Open any stack and click "Backup Now" to test.</p>
+              <p className="text-xs text-muted-foreground">No backups have been taken yet. Open an app and press Back up now.</p>
             ) : (
               <div className="space-y-2">
                 {backups.slice(0, 20).map((b) => (

@@ -26,7 +26,9 @@ describe('U04: tier x data-store image x step', () => {
     it(`${image}: a major never runs by itself; a minor and a patch do`, () => {
       for (const tier of ['auto-all', 'auto-minor'] as const) {
         const s = stackOn(`${image}:16.2`, tier);
-        assert.equal(decideUpdateAction(s, ev('16.2', '17.0')), 'queue-agent', `${tier} major`);
+        // 0.3.0: a Postgres on auto-all is moved by Quietus; it is still never installed by swapping the image.
+        const moves = tier === 'auto-all' && /postgres|pgvector/.test(image);
+        assert.equal(decideUpdateAction(s, ev('16.2', '17.0')), moves ? 'move' : 'queue-agent', `${tier} major`);
         assert.equal(decideUpdateAction(s, ev('16.2', 'latest')), 'queue-agent', `${tier} unknown`);
         assert.equal(decideUpdateAction(s, ev('16.2', '16.3')), 'auto-update', `${tier} minor`);
         assert.equal(decideUpdateAction(s, ev('16.2.1', '16.2.2')), 'auto-update', `${tier} patch`);
@@ -46,7 +48,7 @@ describe('U04: tier x data-store image x step', () => {
 
   it('an image whose name says nothing is a database by where its data is mounted', () => {
     const c = makeContainer({ name: 'db', image: 'postgis/postgis:16', mounts: [{ type: 'volume', source: 'x', destination: '/var/lib/postgresql/data' }] });
-    assert.equal(decideUpdateAction(makeStack({ name: 'db', tier: 'auto-all', containers: [c] }), ev('16.2', '17.0')), 'queue-agent');
+    assert.equal(decideUpdateAction(makeStack({ name: 'db', tier: 'auto-all', containers: [c] }), ev('16.2', '17.0')), 'move');
   });
 
   it('without its container the image decides; without either, a major is held', () => {
@@ -100,7 +102,7 @@ describe('U04: the update waits where the owner sees it', () => {
     return r;
   }
 
-  it('auto-all: the scheduler leaves a Postgres major alone, and the click sends it to the agent', async (t) => {
+  it('auto-all: with moves off, the scheduler leaves a Postgres major alone, and the click sends it to the agent', async (t) => {
     const r = await rig(t, 'postgres:16.2', { currentTag: '16.2', newTag: '17.0' });
     assert.equal(await r.updater.runDueWindowedUpdates(), 0);
     const res = await r.ui('POST', '/api/stacks/plain/update', {});
@@ -109,6 +111,24 @@ describe('U04: the update waits where the owner sees it', () => {
     assert.equal(body.queuedAgent, true);
     assert.match(body.message ?? '', /new major version/);
     assert.deepEqual(r.sideEffects(), []);
+  });
+
+  it('0.3.0: with moves on, a webhook leaves a Postgres major to the move and asks no agent; the page says why it waits', async (t) => {
+    for (const moves of [true, false]) {
+      const r = await rig(t, 'postgres:16.2', { currentTag: '16.2', newTag: '17.0' });
+      r.db.updateSettings({ watcherWebhookSecret: 's3cret', rehearsalDir: moves ? r.dir : '' });
+      const hook = await r.built.app.request('/api/webhooks/watcher/wud', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Quietus-Secret': 's3cret' },
+        body: JSON.stringify({ name: 'plain-app', image: { name: 'postgres', tag: { value: '16.2' } }, result: { tag: '17.0' } }),
+      });
+      assert.equal(((await hook.json()) as { decision: string }).decision, 'move');
+      assert.equal(r.db.listQueue().filter((q) => q.kind === 'major-update').length, moves ? 0 : 1, `moves ${moves}`);
+      const { stacks } = (await (await r.ui('GET', '/api/stacks')).json()) as { stacks: ReturnType<typeof makeStack>[] };
+      const wait = stacks.find((x) => x.name === 'plain')?.pendingUpdate?.wait;
+      if (moves) assert.equal(wait, undefined, 'nothing holds it: the next check moves it');
+      else assert.match(wait?.why ?? '', /moves are off/);
+      assert.deepEqual(r.sideEffects(), []);
+    }
   });
 
   it('auto-all: pg16 -> pg17 goes to the agent on a click too; the tags prove it', async (t) => {

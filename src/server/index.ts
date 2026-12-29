@@ -55,9 +55,12 @@ const internalApiUrl = `http://${SANDBOX_API_ALIAS}:${cfg.port}`;
 const worker = new WorkQueueWorker(db, docker, updater, events, internalApiUrl, cfg.publicUrl);
 const monitor = new HealthMonitor(db, docker, updater, () => events.broadcast('state', { at: Date.now() }), cfg.stacksDir);
 
-const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor });
+const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, moves, moveScheduler } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor });
 // C05 step 4: the failure ladder asks an agent on a copy, only with `agentOnFailedUpdate` on and a provider that can run.
 wireAskAgent(updater, agentSessions, recipes, db);
+
+// 0.3.0, first of all: an app a stop cut off in the middle of its move. Its lock is taken now, the work goes on behind the page.
+const movesWhole = moves.recover().catch((e: unknown) => console.error(`[quietus] moves: ${e instanceof Error ? e.message : String(e)}`));
 
 // Before anything can start an update: queue updates a stop cut off (once each, R02).
 updater.reportInterruptedUpdates();
@@ -78,6 +81,12 @@ await startBackground({
   syncWud: () => runAs('watcher:wud', () => syncWudFromApi(undefined, false)),
   checkFloatingTags,
   briefingTick: () => briefings.tick(),
+  movesWhole,
+  moveTick: () => moveScheduler.tick(),
+  moveDaily: async () => {
+    moveScheduler.longWaits();
+    await moves.daily();
+  },
 }, off);
 
 serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info) => {

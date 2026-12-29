@@ -13,12 +13,11 @@ import type { Stats } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { REHEARSAL_LABEL, REHEARSAL_PREFIX } from './copy-def.js';
-import { type DockerRun, ID_SHAPE, removeScratch } from './helper.js';
+import { type DockerRun, ID_SHAPE, RUN_MARKER, removeScratch } from './helper.js';
 
 export const OWNER_LABEL = `${REHEARSAL_LABEL}.owner`;
 export const ROOT_DIR = 'qreh';
 const ROOT_MARKER = '.quietus-owner';
-const RUN_MARKER = '.qreh';
 export { ID_SHAPE };
 
 /**

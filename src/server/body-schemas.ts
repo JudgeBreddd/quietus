@@ -186,6 +186,8 @@ const SETTINGS_SHAPE: { [K in keyof Omit<Required<QuietusSettings>, 'trustProxyH
   rehearsalCopyMaxMb: amount,
   rehearsalSettleMaxS: amount,
   rehearsalFastfailS: amount,
+  moveScanDirs: texts,
+  moveOutsideOk: texts,
   rehearsalAllowHosts: texts,
   rehearsalNetworkDefault: z.enum(['sealed', 'downloads', 'open']),
   rehearsalSecretNames: text,

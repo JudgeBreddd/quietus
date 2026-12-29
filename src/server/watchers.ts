@@ -1,5 +1,5 @@
 import type { ContainerRecord, DetectedWatcher, PendingUpdate, StackRecord, UpdateSource, WatcherKind } from '../shared/types.js';
-import { databaseHold } from './database-guard.js';
+import { databaseHold, postgresMove } from './database-guard.js';
 import { DEFAULT_FLOATING_TAGS, isFloatingTag } from './registry.js';
 
 export function detectInstalledWatchers(containers: ContainerRecord[]): DetectedWatcher[] {
@@ -116,7 +116,7 @@ export function parseWatcherPayload(watcher: WatcherKind, body: Record<string, u
   };
 }
 
-export type UpdateActionDecision = 'ignore' | 'notify-only' | 'auto-update' | 'queue-agent';
+export type UpdateActionDecision = 'ignore' | 'notify-only' | 'auto-update' | 'queue-agent' | 'move';
 
 /**
  * Checks whether the current local machine time falls inside a stack's `window:HH-HH`
@@ -175,6 +175,8 @@ export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEven
     case 'agent-only':
       return 'queue-agent';
     case 'auto-all':
+      // 0.3.0: Quietus moves a Postgres to its new major itself, in the update window (moves/scheduler.ts).
+      if (postgresMove(stack, ev)) return 'move';
       // U04: a database's new major never installs by itself, not even on auto-all.
       return databaseHold(stack, ev) ? 'queue-agent' : 'auto-update';
     case 'auto-minor':

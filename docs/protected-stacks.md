@@ -4,8 +4,9 @@ Tag a stack `protected` for the ones you can't lose: photos, documents, password
 
 ## Nothing happens to it without you
 
-- No automatic updates, whatever its policy says. Updates wait for you.
-- No agent job is ever started on it, and an operator API key can only read and restart it.
+- No automatic updates, whatever its policy says. Updates wait for you. **One exception:** on `auto-all`, an update that has to [move the app's data](moves.md) runs by itself once a backup of the stack was restored in a copy.
+- No agent job is ever started on the running app. An agent that looks for a move works on a copy, and [can read the data in it](moves.md#when-an-agent-is-involved).
+- An operator API key can only read and restart it.
 - Updating, stopping, restoring or untagging it takes the admin, who must type the stack's name.
 
 Backups still run.

@@ -48,8 +48,19 @@ async function openStack(page: Page, name: string): Promise<void> {
   await page.getByRole('button', { name: 'Stacks', exact: true }).click();
   await page.getByPlaceholder('Filter stacks by name...').fill(name);
   await page.getByTitle(name, { exact: true }).first().click();
-  await page.getByRole('button', { name: 'Up / Recreate' }).waitFor();
+  await openActions(page);
 }
+
+/** The stack page shows one main button; the others are in a folded list. */
+async function openActions(page: Page, timeout?: number): Promise<void> {
+  const more = page.getByTestId('more-actions');
+  await more.waitFor(timeout ? { timeout } : {});
+  if (!(await more.evaluate((el) => (el as HTMLDetailsElement).open))) await more.getByText('More actions', { exact: true }).click();
+  for (const o of await page.getByTestId('update-options').all()) if (!(await o.evaluate((el) => (el as HTMLDetailsElement).open))) await o.locator('summary').click();
+}
+
+/** One choice on the stack page (an update level, a rule, what an agent may do), by its raw word. */
+const choice = (page: Page, raw: string) => page.locator(`[data-choice="${raw}"]`);
 
 for (const w of WIDTHS) {
   describe(`browser at ${w.width}px`, () => {
@@ -138,7 +149,7 @@ for (const w of WIDTHS) {
         const before = [...scripts.keys()];
         assert.ok(before.length >= 1, 'the first load fetched its scripts');
         await openStack(page, 'stack-18');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.locator('.cm-content').waitFor();
         const added = [...scripts.keys()].filter((p) => !before.includes(p));
         assert.ok(added.length >= 1, `opening a file fetched the editor: before ${before.join(' ')}`);
@@ -157,7 +168,7 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await openStack(page, 'stack-10');
         assert.equal(s.db.getStack('stack-10')?.tier, 'unassigned');
-        await page.getByRole('button', { name: 'auto-minor', exact: true }).last().click();
+        await choice(page, 'auto-minor').click();
         await page.waitForFunction(() => document.body.innerText.includes('Saved as auto-minor'));
         assert.equal(s.db.getStack('stack-10')?.tier, 'auto-minor');
         await shot(page, 'stack-detail-policy', w);
@@ -185,7 +196,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-12');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).click();
         const editor = page.locator('.cm-content');
         await editor.waitFor();
@@ -246,7 +257,7 @@ for (const w of WIDTHS) {
 
     it('X11: a filter that matches nothing says so, and no stack action button is left in the page', async () => {
       const { page, context } = await openPage(browser, s, w);
-      const actions = page.getByRole('button', { name: /^(Up \/ Recreate|Restart|Pull|Clean Orphans|Stop|Compose Down|Purge\.\.\.|Backup|Queue Agent)$/ });
+      const actions = page.getByRole('button', { name: /^(Start|Restart|Rebuild|Download only|Remove leftovers|Stop|Remove, keep data|Delete app\.\.\.|Back up now|Ask the agent)$/ });
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-16');
@@ -273,13 +284,13 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'unassigned', exact: true }).first().click();
         await openStack(page, 'stack-17');
         assert.equal(s.db.getStack('stack-17')?.tier, 'unassigned');
-        await page.getByRole('button', { name: 'auto-minor', exact: true }).last().click();
+        await choice(page, 'auto-minor').click();
         await page.waitForFunction(() => document.body.innerText.includes('Saved as auto-minor'));
         assert.equal(s.db.getStack('stack-17')?.tier, 'auto-minor');
         const sheet = page.getByRole('dialog', { name: 'stack-17', exact: true });
         await page.waitForTimeout(500);
         assert.equal(await sheet.count(), 1, 'the sheet is still open');
-        assert.ok(await page.getByRole('button', { name: 'Up / Recreate' }).isVisible());
+        assert.ok(await page.getByTestId('more-actions').isVisible());
         await page.keyboard.press('Escape');
         await sheet.waitFor({ state: 'detached' });
         assert.equal(await page.locator('table tbody tr').count(), 0, 'the filter still applies once the sheet is closed');
@@ -315,8 +326,8 @@ for (const w of WIDTHS) {
         const danger = sheet.getByRole('group', { name: 'Dangerous actions' });
         const routine = sheet.getByRole('group', { name: 'Routine actions' });
         const names = async (g: typeof danger) => (await g.getByRole('button').allInnerTexts()).map((t) => t.trim());
-        assert.deepEqual(await names(danger), ['Stop', 'Compose Down', 'Purge...']);
-        assert.deepEqual(await names(routine), ['Up / Recreate', 'Force Recreate', 'Restart', 'Pull', 'Clean Orphans']);
+        assert.deepEqual(await names(danger), ['Stop', 'Remove, keep data', 'Delete app...']);
+        assert.deepEqual(await names(routine), ['Start', 'Restart', 'Back up now', 'Ask the agent', 'Rebuild', 'Download only', 'Remove leftovers']);
         assert.equal(await sidewaysOverflow(page), 0);
       } finally {
         await context.close();
@@ -358,13 +369,13 @@ for (const w of WIDTHS) {
         assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('repair-tools', v)), []);
         await shot(page, 'v021-repair-tools', w);
 
-        await page.getByRole('button', { name: 'Force Recreate' }).click();
-        const ask = page.getByRole('alertdialog').or(page.getByRole('dialog', { name: 'Force recreate stack-16?' }));
+        await page.getByRole('button', { name: 'Rebuild' }).click();
+        const ask = page.getByRole('alertdialog').or(page.getByRole('dialog', { name: 'Rebuild stack-16?' }));
         await ask.first().waitFor();
         await shot(page, 'v021-recreate-confirm', w);
         assert.deepEqual(ups, [], 'nothing runs before the answer');
-        await ask.first().getByRole('button', { name: 'Force Recreate' }).click();
-        await page.getByText('Completed compose recreate on stack-16.').first().waitFor();
+        await ask.first().getByRole('button', { name: 'Rebuild' }).click();
+        await page.getByText('Rebuilt stack-16.').first().waitFor();
         assert.deepEqual(ups, [{ recreate: true }]);
 
         own.db.updateStack('stack-18', { tags: ['protected'] }, { guardChecked: true });
@@ -392,7 +403,7 @@ for (const w of WIDTHS) {
     /** Opens stack-12's compose file and types a line into the editor; the file is now dirty. */
     async function dirtyCompose(page: Page, line: string): Promise<void> {
       await openStack(page, 'stack-12');
-      await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+      await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
       await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
       const editor = page.locator('.cm-content');
       await editor.waitFor();
@@ -506,7 +517,7 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await openStack(page, 'stack-15');
         assert.equal(s.db.getStack('stack-15')?.tier, 'unassigned');
-        await page.getByRole('button', { name: 'auto-all', exact: true }).last().click();
+        await choice(page, 'auto-all').click();
         const ask = page.getByRole('dialog', { name: /auto-all/ });
         await ask.waitFor({ timeout: 4000 });
         assert.match(await ask.innerText(), /Major versions will install without asking/);
@@ -514,7 +525,7 @@ for (const w of WIDTHS) {
         await ask.getByRole('button', { name: 'Cancel' }).click();
         await ask.waitFor({ state: 'detached' });
         assert.equal(s.db.getStack('stack-15')?.tier, 'unassigned');
-        await page.getByRole('button', { name: 'auto-all', exact: true }).last().click();
+        await choice(page, 'auto-all').click();
         await ask.waitFor({ timeout: 4000 });
         await ask.getByRole('button', { name: /^Set auto-all/ }).click();
         await page.waitForFunction(() => document.body.innerText.includes('Saved as auto-all'));
@@ -523,7 +534,7 @@ for (const w of WIDTHS) {
         await page.getByRole('dialog').waitFor({ state: 'detached' });
 
         await openStack(page, 'stack-16');
-        await page.getByRole('button', { name: 'auto-all', exact: true }).last().click();
+        await choice(page, 'auto-all').click();
         await page.waitForFunction(() => document.body.innerText.includes('Saved as auto-all'));
         assert.equal(s.db.getStack('stack-16')?.tier, 'auto-all');
         assert.equal(await page.getByRole('dialog', { name: /auto-all/ }).count(), 0, 'no question on a stateless stack');
@@ -538,14 +549,14 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await openStack(page, 'stack-22');
         assert.equal(s.db.getStack('stack-22')?.apiTier, 'L1');
-        await page.getByRole('button', { name: 'L3', exact: true }).click();
+        await choice(page, 'L3').click();
         const ask = page.getByRole('dialog', { name: /agent level/i });
         await ask.waitFor({ timeout: 4000 });
         await shot(page, 'x02-confirm-agent-level', w);
         await ask.getByRole('button', { name: 'Cancel' }).click();
         await ask.waitFor({ state: 'detached' });
         assert.equal(s.db.getStack('stack-22')?.apiTier, 'L1');
-        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await choice(page, 'L0').click();
         await page.waitForFunction(() => document.body.innerText.includes('capped at L0'));
         assert.equal(s.db.getStack('stack-22')?.apiTier, 'L0');
         assert.equal(await page.getByRole('dialog', { name: /agent level/i }).count(), 0);
@@ -592,7 +603,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-26');
-        await page.getByRole('button', { name: 'auto-minor', exact: true }).last().click();
+        await choice(page, 'auto-minor').click();
         const tierNote = page.getByTestId('undo-tier');
         await tierNote.waitFor({ timeout: 4000 });
         assert.equal(s.db.getStack('stack-26')?.tier, 'auto-minor');
@@ -601,7 +612,7 @@ for (const w of WIDTHS) {
         for (let i = 0; i < 40 && s.db.getStack('stack-26')?.tier !== 'unassigned'; i++) await page.waitForTimeout(100);
         assert.equal(s.db.getStack('stack-26')?.tier, 'unassigned', 'Undo restored the old tier');
         await tierNote.waitFor({ state: 'detached' });
-        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await choice(page, 'L0').click();
         const levelNote = page.getByTestId('undo-apiTier');
         await levelNote.waitFor({ timeout: 4000 });
         assert.equal(s.db.getStack('stack-26')?.apiTier, 'L0');
@@ -749,8 +760,8 @@ for (const w of WIDTHS) {
           await route.fulfill({ status: 200, json: { ok: true } }); // never reaches the shared server, so no real backup of stack-05
         });
         await openStack(page, 'stack-05');
-        await page.getByRole('button', { name: 'Backup', exact: true }).click();
-        const busyBtn = page.getByRole('button', { name: 'Backing up…' });
+        await page.getByTestId('more-actions').getByRole('button', { name: 'Back up now', exact: true }).click();
+        const busyBtn = page.getByTestId('more-actions').getByRole('button', { name: 'Backing up…' });
         await busyBtn.waitFor({ timeout: 3000 });
         assert.equal(await busyBtn.isDisabled(), true);
         assert.equal(await page.getByRole('button', { name: 'Restart', exact: true }).first().isDisabled(), true, 'this stack\'s other controls wait');
@@ -758,11 +769,11 @@ for (const w of WIDTHS) {
         await page.keyboard.press('Escape');
         await openStack(page, 'stack-16');
         assert.equal(await page.getByRole('button', { name: 'Restart', exact: true }).first().isDisabled(), false, 'another stack is not frozen');
-        assert.equal(await page.getByRole('button', { name: 'Backup', exact: true }).isDisabled(), false);
+        assert.equal(await page.getByTestId('more-actions').getByRole('button', { name: 'Back up now', exact: true }).isDisabled(), false);
         assert.equal(await page.getByTestId('status-ok').count(), 0, 'the other stack does not show this stack\'s message');
         await page.keyboard.press('Escape');
         await openStack(page, 'stack-05');
-        await page.getByRole('button', { name: 'Backup', exact: true }).and(page.locator(':enabled')).waitFor({ timeout: 8000 });
+        await page.getByTestId('more-actions').getByRole('button', { name: 'Back up now', exact: true }).and(page.locator(':enabled')).waitFor({ timeout: 8000 });
       } finally {
         await context.close();
       }
@@ -785,7 +796,7 @@ for (const w of WIDTHS) {
         assert.equal(after?.containers[0]?.mounts.length, 1, 'and its volume');
         assert.equal(shape(), shapeBefore, 'every stack has the same containers and volumes after the sync');
         await openStack(page, 'stack-19');
-        await page.getByRole('dialog').getByText('Postgres DB').waitFor({ timeout: 8000 });
+        await page.getByRole('dialog').getByText(/it has a database/).waitFor({ timeout: 8000 });
       } finally {
         await context.close();
         await fresh.close();
@@ -798,7 +809,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(fresh.url);
         await openStack(page, 'stack-28');
-        await page.getByRole('button', { name: 'auto-minor', exact: true }).last().click();
+        await choice(page, 'auto-minor').click();
         const note = page.getByTestId('undo-tier');
         await note.waitFor({ timeout: 4000 });
         await page.waitForTimeout(500);
@@ -826,7 +837,7 @@ for (const w of WIDTHS) {
           await route.continue();
         });
         const own = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url().endsWith('/stack-32'));
-        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await choice(page, 'L0').click();
         await own;
         await page.waitForTimeout(200);
         await page.evaluate(() => fetch('/api/stacks/stack-28', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tier: 'pinned' }), credentials: 'include' }));
@@ -846,7 +857,7 @@ for (const w of WIDTHS) {
         await page.goto(fresh.url);
         await openStack(page, 'stack-32');
         assert.equal(fresh.db.getStack('stack-32')?.apiTier, 'L1');
-        await page.getByRole('button', { name: 'L0', exact: true }).click();
+        await choice(page, 'L0').click();
         const note = page.getByTestId('undo-apiTier');
         await note.waitFor({ timeout: 4000 });
         await note.getByRole('button', { name: 'Undo' }).click();
@@ -874,10 +885,10 @@ for (const w of WIDTHS) {
         await page.goto(fresh.url);
         await openStack(page, 'stack-15');
         const ask = page.getByRole('dialog', { name: /auto-all/ });
-        await page.getByRole('button', { name: 'auto-all', exact: true }).last().click();
+        await choice(page, 'auto-all').click();
         await ask.getByRole('button', { name: /^Set auto-all/ }).click();
         await page.waitForFunction(() => document.body.innerText.includes('Saved as auto-all'));
-        await page.getByRole('button', { name: 'auto-minor', exact: true }).last().click();
+        await choice(page, 'auto-minor').click();
         const note = page.getByTestId('undo-tier');
         await note.waitFor({ timeout: 4000 });
         for (let i = 0; i < 40 && fresh.db.getStack('stack-15')?.tier !== 'auto-minor'; i++) await page.waitForTimeout(100);
@@ -951,22 +962,22 @@ for (const w of WIDTHS) {
       }
     });
 
-    it('X03: Clean Orphans asks first and does nothing on Cancel; Clean Orphans then runs', async () => {
+    it('X03: Remove leftovers asks first and does nothing on Cancel; Remove leftovers then runs', async () => {
       const { page, context } = await openPage(browser, s, w);
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-16');
         const since = s.docker.calls.length;
-        await page.getByRole('button', { name: 'Clean Orphans' }).click();
-        const ask = page.getByRole('dialog', { name: /^Clean orphans on stack-16/ });
+        await page.getByRole('button', { name: 'Remove leftovers' }).click();
+        const ask = page.getByRole('dialog', { name: /^Remove leftovers of stack-16/ });
         await ask.waitFor({ timeout: 4000 });
         await shot(page, 'x03-confirm-orphans', w);
         await ask.getByRole('button', { name: 'Cancel' }).click();
         await ask.waitFor({ state: 'detached' });
         await page.waitForTimeout(300);
         assert.ok(!s.docker.calls.slice(since).some((c) => c.method === 'composeCleanOrphans'));
-        await page.getByRole('button', { name: 'Clean Orphans' }).click();
-        await ask.getByRole('button', { name: 'Clean Orphans' }).click();
+        await page.getByRole('button', { name: 'Remove leftovers' }).click();
+        await ask.getByRole('button', { name: 'Remove leftovers' }).click();
         for (let i = 0; i < 40 && !s.docker.calls.slice(since).some((c) => c.method === 'composeCleanOrphans'); i++) await page.waitForTimeout(100);
         assert.ok(s.docker.calls.slice(since).some((c) => c.method === 'composeCleanOrphans'), 'confirming runs it');
       } finally {
@@ -1012,7 +1023,7 @@ for (const w of WIDTHS) {
 
     for (const [label, action, titleRe] of [
       ['Stop', 'composeStop', /^Stop stack-16/],
-      ['Compose Down', 'composeDown', /^Compose Down stack-16/],
+      ['Remove, keep data', 'composeDown', /^Remove stack-16, keep its data/],
     ] as const) {
       it(`X03: ${label} opens the confirm dialog and does nothing on Cancel`, async () => {
         const { page, context } = await openPage(browser, s, w);
@@ -1237,10 +1248,10 @@ for (const w of WIDTHS) {
         await page.getByRole('dialog').waitFor({ state: 'detached' });
         await look('bulk-policy', /Bulk Stack Policy/, async () => (await openTools(page), page.getByRole('button', { name: 'Bulk Policy' }).click()));
         await openStack(page, 'stack-16');
-        await look('purge', /Purge Stack: stack-16/, () => page.getByRole('button', { name: 'Purge...' }).click());
+        await look('purge', /^Delete stack-16/, () => page.getByRole('button', { name: 'Delete app...' }).click());
         await look('confirm-stop', /^Stop stack-16/, () => page.getByRole('group', { name: 'Dangerous actions' }).getByRole('button', { name: 'Stop', exact: true }).click());
-        await look('confirm-down', /^Compose Down stack-16/, () => page.getByRole('group', { name: 'Dangerous actions' }).getByRole('button', { name: 'Compose Down', exact: true }).click());
-        await look('confirm-orphans', /^Clean orphans on stack-16/, () => page.getByRole('button', { name: 'Clean Orphans' }).click());
+        await look('confirm-down', /^Remove stack-16, keep its data/, () => page.getByRole('group', { name: 'Dangerous actions' }).getByRole('button', { name: 'Remove, keep data', exact: true }).click());
+        await look('confirm-orphans', /^Remove leftovers of stack-16/, () => page.getByRole('button', { name: 'Remove leftovers' }).click());
         await page.getByRole('button', { name: /^Images \(\d+\) & Logs/ }).click();
         await look('logs-expanded', /Container Logs: stack-16/, () => page.getByRole('button', { name: 'Expand' }).click());
         const closeSheet = async (): Promise<void> => {
@@ -1253,9 +1264,9 @@ for (const w of WIDTHS) {
         await closeSheet();
         await openStack(page, 'stack-21');
         assert.equal(s.db.getStack('stack-21')?.tier, 'unassigned', 'stack-21 starts unassigned');
-        await page.getByRole('dialog').getByText('Postgres DB').waitFor({ timeout: 8000 }); // the question is asked only once the sheet knows the stack keeps data
-        await look('confirm-tier', /auto-all/, () => page.getByRole('button', { name: 'auto-all', exact: true }).last().click());
-        await look('confirm-agent-level', /agent level/i, () => page.getByRole('button', { name: 'L3', exact: true }).click());
+        await page.getByRole('dialog').getByText(/it has a database/).waitFor({ timeout: 8000 }); // the question is asked only once the sheet knows the stack keeps data
+        await look('confirm-tier', /auto-all/, () => choice(page, 'auto-all').click());
+        await look('confirm-agent-level', /agent level/i, () => choice(page, 'L3').click());
         await closeSheet();
         await openTools(page);
         await page.getByRole('button', { name: 'Bulk Policy' }).click();
@@ -1291,12 +1302,12 @@ for (const w of WIDTHS) {
         };
         await page.route('**/api/stacks/stack-03/rehearsals', (route) => route.fulfill({ json: { rehearsals: [rehearsal] } }));
         await openStack(page, 'stack-03');
-        await look('release-notes', /^Release Notes: stack-03/, () => page.getByRole('button', { name: 'Notes', exact: true }).click());
+        await look('release-notes', /^Release Notes: stack-03/, () => page.getByRole('button', { name: 'What is new', exact: true }).click());
         await look('rehearsal-drawer', /^Rehearsal of stack-03/, () => page.getByTestId('rehearsal-badge').click());
         await look('recipe-approval', /^Approve the update of/, () => page.getByTestId('update-button').click());
         await closeSheet();
         await openStack(page, 'stack-12');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
         await page.locator('.cm-content').click();
         await page.keyboard.type('\n# scan');
@@ -1389,7 +1400,7 @@ for (const w of WIDTHS) {
         const note = page.getByTestId('briefing');
         await note.getByText('Needs a move first', { exact: true }).waitFor();
         await note.getByText(out.points[0]!).waitFor();
-        await page.getByRole('button', { name: 'Brief me', exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Ask AI first', exact: true }).waitFor();
         await note.scrollIntoViewIfNeeded();
         assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('briefing', v)), []);
         assert.equal(await sidewaysOverflow(page), 0);
@@ -1419,7 +1430,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-03');
-        await page.getByRole('button', { name: 'Skip', exact: true }).click();
+        await page.getByRole('button', { name: 'Skip this one', exact: true }).click();
         const dialog = page.getByRole('dialog', { name: /^Skip 17 for stack-03/ });
         await dialog.waitFor();
         const go = dialog.getByRole('button', { name: 'Skip this version', exact: true });
@@ -1450,13 +1461,14 @@ for (const w of WIDTHS) {
 
         await page.getByRole('button', { name: 'Offer again', exact: true }).click();
         await page.getByTestId('skipped-before').getByText(reason).waitFor();
+        await openActions(page);
         await page.getByTestId('update-button').waitFor();
         assert.equal(await page.getByTestId('skipped-update').count(), 0);
         await page.getByTestId('skipped-before').scrollIntoViewIfNeeded();
         await shot(page, 'skipped-before', w);
 
         // Skipped again, for the list and its filter.
-        await page.getByRole('button', { name: 'Skip', exact: true }).click();
+        await page.getByRole('button', { name: 'Skip this one', exact: true }).click();
         await dialog.getByLabel('Why are you skipping it?').fill(reason);
         await go.click();
         await page.getByTestId('skipped-update').waitFor();
@@ -1575,7 +1587,7 @@ for (const w of WIDTHS) {
         await openStack(page, 'stack-03');
         const now = page.getByTestId('update-now');
         await now.waitFor();
-        assert.equal((await page.getByTestId('update-button').innerText()).trim(), 'Send to Agent');
+        assert.equal((await page.getByTestId('update-button').innerText()).trim(), 'Let the agent do it');
         await page.getByText(`Download of ${p.newTag} failed`).waitFor();
         assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('update-now', v)), []);
         assert.equal(await sidewaysOverflow(page), 0);
@@ -1587,14 +1599,14 @@ for (const w of WIDTHS) {
           await route.fulfill({ json: { ok: true, message: 'Updated for the test' } });
         });
         await now.click();
-        const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ hasText: 'without the agent' }).last();
+        const dialog = page.getByRole('dialog', { name: /^Update .* now\?$/ });
         await dialog.getByText('without the agent').waitFor();
         await shot(page, 'update-now-confirm', w);
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
         await dialog.waitFor({ state: 'detached' });
         assert.equal(sent.length, 0);
         await now.click();
-        await dialog.getByRole('button', { name: 'Update Now', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Update now', exact: true }).click();
         await page.getByText('Updated for the test').first().waitFor();
         assert.deepEqual(sent.map((b) => b.force), [true]);
         // The seeded update is a database's new major: its data has to move, so only the agent may look at it.
@@ -1688,7 +1700,7 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).waitFor();
         await openStack(page, 'stack-18');
-        await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click()]);
+        await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click()]);
         // T11: the reload comes back to #/stacks/stack-18/files, which asks for the editor chunk again by itself. Wait for
         // the editor, the last thing on that page: anything earlier races with the second request.
         await page.locator('.cm-content').first().waitFor();
@@ -1711,7 +1723,7 @@ for (const w of WIDTHS) {
         await page.goto(s.url);
         await page.getByRole('button', { name: 'Stacks', exact: true }).waitFor();
         await openStack(page, 'stack-18');
-        await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click()]);
+        await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click()]);
         // p17 X08: the reload comes back to #/stacks/stack-18/files, so the editor asks for its chunk again by itself
         for (let i = 0; i < 50 && !errors.some((e) => e.includes('Failed to fetch dynamically imported module')); i++) await page.waitForTimeout(100);
         assert.equal(documents, 2, 'no second reload within a minute');
@@ -1950,16 +1962,16 @@ for (const w of SMALL_WIDTHS) {
         await page.waitForTimeout(400);
         for (const c of await smallControls(page)) small.push(`stack detail: ${c}`);
         // p17 (a): the other stack tabs, and the dialogs (at 390 and 768)
-        for (const tab of [/^Config Files/, /^Images \(\d+\) & Logs/]) {
+        for (const tab of [/^Settings files/, /^Images \(\d+\) & Logs/]) {
           await page.getByRole('button', { name: tab }).click();
           await page.waitForTimeout(300);
           for (const c of await smallControls(page)) small.push(`stack tab ${tab}: ${c}`);
         }
-        await page.getByRole('button', { name: 'Purge...' }).click();
-        await page.getByRole('dialog', { name: /Purge Stack/ }).waitFor();
+        await page.getByRole('button', { name: 'Delete app...' }).click();
+        await page.getByRole('dialog', { name: /^Delete / }).waitFor();
         for (const c of await smallControls(page)) small.push(`purge dialog: ${c}`);
         await page.keyboard.press('Escape');
-        await page.getByRole('dialog', { name: /Purge Stack/ }).waitFor({ state: 'detached' });
+        await page.getByRole('dialog', { name: /^Delete / }).waitFor({ state: 'detached' });
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'detached' });
         for (const [open, title] of [
@@ -2053,6 +2065,8 @@ for (const w of WIDTHS) {
         await tabTo(page, () => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'stack-16');
         await page.keyboard.press('Enter');
         await page.getByRole('dialog', { name: 'stack-16', exact: true }).waitFor();
+        await tabTo(page, () => (document.activeElement as HTMLElement | null)?.innerText?.trim() === 'More actions');
+        await page.keyboard.press('Enter');
         await tabTo(page, () => (document.activeElement as HTMLElement | null)?.innerText?.trim() === 'Restart');
         await page.keyboard.press('Enter');
         await page.getByText(RESTART_ERROR).first().waitFor({ timeout: 6000 });
@@ -2104,8 +2118,8 @@ for (const w of WIDTHS) {
         assert.equal(await page.getByRole('button', { name: 'all', exact: true, pressed: false }).count(), 1, 'all is no longer pressed');
         await page.getByRole('button', { name: 'all', exact: true }).first().click();
         await openStack(page, 'stack-16');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
-        assert.equal(await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).getAttribute('aria-current'), 'true');
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
+        assert.equal(await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).getAttribute('aria-current'), 'true');
         assert.notEqual(await page.getByRole('button', { name: /^Images \(\d+\) & Logs/ }).getAttribute('aria-current'), 'true');
         const levels = await page.evaluate(() => Array.from(document.querySelectorAll('[role=dialog] h1,[role=dialog] h2,[role=dialog] h3,[role=dialog] h4')).map((h) => Number(h.tagName[1])));
         levels.forEach((l, i) => {
@@ -2358,15 +2372,15 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'Stacks', exact: true }).click();
         await page.getByPlaceholder('Filter stacks by name...').fill('stack-16');
         await page.getByTitle('stack-16', { exact: true }).first().click();
-        await page.getByRole('button', { name: 'Up / Recreate' }).waitFor();
+        await openActions(page);
         assert.equal(hashOf(page), '#/stacks/stack-16');
-        await page.getByRole('button', { name: /^Config Files/ }).click();
+        await page.getByRole('button', { name: /^Settings files/ }).click();
         assert.equal(hashOf(page), '#/stacks/stack-16/files');
         await page.reload();
         const sheet = page.getByRole('dialog', { name: 'stack-16', exact: true });
         await sheet.waitFor();
-        await sheet.getByRole('button', { name: /^Config Files/ }).waitFor();
-        assert.equal(await sheet.getByRole('button', { name: /^Config Files/ }).getAttribute('aria-current'), 'true');
+        await sheet.getByRole('button', { name: /^Settings files/ }).waitFor();
+        assert.equal(await sheet.getByRole('button', { name: /^Settings files/ }).getAttribute('aria-current'), 'true');
         await sheet.locator('.cm-content').waitFor({ timeout: 6000 });
         assert.match(await sheet.locator('.cm-content').innerText(), /services:/, 'the compose text is in the editor after a reload, not an empty box');
         await shot(page, 'p17-stack-reloaded', w);
@@ -2403,7 +2417,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-12');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
         await page.locator('.cm-content').click();
         await page.keyboard.type('\n# unsaved by route');
@@ -2636,7 +2650,7 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'Overview', exact: true }).click();
         await page.getByTestId('escalated-item').getByRole('link', { name: 'stack-04' }).click();
         await page.getByRole('dialog', { name: 'stack-04', exact: true }).waitFor();
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
         await page.locator('.cm-content').click();
         await page.keyboard.type('\n# unsaved by link');
@@ -2660,7 +2674,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-12');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
         await page.locator('.cm-content').click();
         await page.keyboard.type('\n# unsaved by back');
@@ -2748,7 +2762,7 @@ for (const w of WIDTHS) {
         assert.match(await loose.innerText(), /docker run|no Compose file/i);
         assert.equal(await inbox.getByTestId('inbox-row').filter({ hasText: 'loose-1' }).count(), 0);
         const row3 = inbox.getByTestId('inbox-row').filter({ hasText: 'stack-03' });
-        assert.equal(await row3.getByRole('button', { name: 'agent-only', exact: true }).getAttribute('data-suggested'), 'true');
+        assert.equal(await row3.getByRole('button', { name: 'Agent checks each one', exact: true }).getAttribute('data-suggested'), 'true');
         for (const tier of ['auto-all', 'auto-minor', 'agent-only', 'pinned']) assert.match(await inbox.innerText(), new RegExp(`${tier}[^\\n]*\\S`));
         // accept every suggestion, then undo it
         await inbox.getByRole('button', { name: 'Accept all suggestions' }).click();
@@ -2858,7 +2872,7 @@ for (const w of WIDTHS) {
       try {
         await page.goto(s.url);
         await openStack(page, 'stack-12');
-        await page.getByRole('button', { name: /^Config Files \(\d+\)/ }).click();
+        await page.getByRole('button', { name: /^Settings files \(\d+\)/ }).click();
         await page.getByRole('button', { name: 'docker-compose.yml', exact: true }).first().click();
         await page.locator('.cm-content').click();
         await page.keyboard.type('\n# unsaved typed hash');
@@ -3159,7 +3173,7 @@ for (const w of WIDTHS) {
           return n && { title: n.title, body: n.body, tag: n.tag };
         });
         assert.deepEqual(shown, { title: 'stack-04', body: 'An agent job gave up. This stack needs you', tag: 'stack-04' });
-        await page.getByRole('button', { name: 'Up / Recreate' }).waitFor({ timeout: 4000 });
+        await openActions(page, 4000);
         assert.equal(new URL(page.url()).hash, '#/stacks/stack-04');
 
         await page.goto(`${s.url}/#/settings`);
@@ -3264,15 +3278,15 @@ for (const w of WIDTHS) {
         await sheet.getByTestId('label-warnings').getByText(/"auto-minr" is not a tier, so the stack is unassigned/).waitFor({ timeout: 4000 });
         await sheet.getByText('Set by label quietus.tier').waitFor();
         await sheet.getByText('Set by label quietus.tags').waitFor();
-        assert.ok(await sheet.getByRole('button', { name: 'auto-all', exact: true }).isDisabled());
+        assert.ok(await sheet.locator('[data-choice="auto-all"]').isDisabled());
         assert.ok(await sheet.getByRole('button', { name: '#media', exact: true }).isDisabled());
         assert.equal(await sheet.getByRole('button', { name: 'Add Tag' }).count(), 0);
         assert.equal(await sheet.getByText(/backup:auto/).count(), 0, 'the tag that did nothing is gone');
         await sheet.getByTestId('label-warnings').scrollIntoViewIfNeeded();
         await shot(page, 'labels-policy', w);
 
-        await sheet.getByRole('button', { name: '+ protected' }).click();
-        await sheet.getByRole('button', { name: '✓ protected' }).waitFor({ timeout: 4000 });
+        await sheet.locator('[data-choice="protected"][aria-pressed="false"]').click();
+        await sheet.locator('[data-choice="protected"][aria-pressed="true"]').waitFor({ timeout: 4000 });
         assert.deepEqual(fresh.db.getStack('stack-16')?.tags, ['media', 'window:02-05', 'protected']);
 
         await sheet.getByTestId('advanced-settings').getByText(/^Advanced settings/).click();
@@ -3556,13 +3570,177 @@ for (const w of WIDTHS) {
         await note.waitFor();
         await note.scrollIntoViewIfNeeded();
         await shot(page, 'u04-database-major', w);
-        await page.getByRole('button', { name: 'Send to Agent' }).first().click();
+        await page.getByRole('button', { name: 'Let the agent do it' }).first().click();
         await page.waitForFunction(() => document.body.innerText.includes('new major version'));
         const jobs = fresh.db.listQueue().filter((q) => q.stackName === 'stack-19');
         assert.deepEqual(jobs.map((q) => q.kind), ['manual-task']);
       } finally {
         await context.close();
         await fresh.close();
+      }
+    });
+
+    it('0.3.0: each state of an app has its own sentence and one main button; deleting says what stays behind', async () => {
+      const fresh = await startServer();
+      const name = 'stack-16';
+      const c = fresh.db.getStack(name)?.containers[0];
+      assert.ok(c);
+      const set = (state: string, health: string, exitCode: number | null = null) => fresh.db.sqlite.prepare('UPDATE containers SET state = ?, health = ?, exit_code = ? WHERE stack_name = ?').run(state, health, exitCode, name);
+      const at = new Date().toISOString();
+      const pendingUpdate = { serviceName: c.serviceName, containerName: c.name, currentTag: '2.1.0', newTag: '2.2.0', semverDiff: 'minor' as const, watcher: 'wud' as const, detectedAt: at };
+      const cases: [string, () => unknown, RegExp, string][] = [
+        ['healthy', () => set('running', 'healthy'), /^Running well\. Nothing to do\./, 'Back up now'],
+        ['update', () => fresh.db.updateStack(name, { tier: 'auto-minor', pendingUpdate }), /An update is ready for .*2\.1\.0 to 2\.2\.0/, 'Update now'],
+        ['unhealthy', () => set('running', 'unhealthy'), /fail(s)? (its|their) health check/, 'Restart'],
+        ['asleep', () => (fresh.db.updateStack(name, { pendingUpdate: null }), set('exited', 'sleeping', 0)), /^Asleep, to save memory/, 'Wake it up'],
+        ['stopped', () => (set('exited', 'none', 0), fresh.db.markOperatorStopped(name, fresh.db.getStack(name)!.containers.map((x) => x.name))), /^You stopped this app/, 'Start'],
+        ['hold', () => fresh.db.setStackHold(name, { since: at, reason: 'The old version did not start again.' }), /^On hold/, 'I checked it, start it again'],
+      ];
+      const { page, context } = await openPage(browser, fresh, w);
+      try {
+        for (const [state, make, says, button] of cases) {
+          make();
+          await page.goto('about:blank');
+          await page.goto(fresh.url);
+          await openStack(page, name);
+          const face = page.getByTestId('stack-face');
+          assert.equal(await face.getAttribute('data-state'), state);
+          assert.match(await face.innerText(), says);
+          assert.deepEqual((await face.getByRole('button').allInnerTexts()).map((t) => t.trim()), [button]);
+          assert.equal(await sidewaysOverflow(page), 0, state);
+          assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey(`face-${state}`, v)), []);
+          await shot(page, `p5-face-${state}`, w);
+          if (state === 'update') {
+            await page.getByTestId('update-options').first().scrollIntoViewIfNeeded();
+            await shot(page, 'p5-options', w);
+            await page.getByRole('group', { name: 'Updates', exact: true }).scrollIntoViewIfNeeded();
+            await page.mouse.move(w.width - 100, 500);
+            await page.mouse.wheel(0, 500);
+            await page.waitForTimeout(200);
+            await shot(page, 'p5-choices', w);
+          }
+        }
+        await page.getByRole('button', { name: 'Delete app...' }).click();
+        const dialog = page.getByRole('dialog', { name: /^Delete stack-16/ });
+        assert.match(await dialog.getByTestId('stays-behind').innerText(), /settings files[\s\S]*backups/);
+        await shot(page, 'p5-delete', w);
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
+    it('0.3.0: the home page lists what needs you, each with why and a button; pressing it helps or says why not; a quiet home has no list', async () => {
+      const fresh = await startServer({
+        docker: {
+          composeUp: async () => 'started',
+          // As the real one: it takes a while (the app is off the list meanwhile), and the reason is the last line.
+          composeRestart: async () => {
+            await new Promise((ok) => setTimeout(ok, 1500));
+            throw new Error('Command failed: docker compose -p stack-16 restart\nenv file /stacks/stack-16/missing.env not found\n');
+          },
+        },
+      });
+      const { db } = fresh;
+      const at = new Date(Date.now() - 20 * 86_400_000).toISOString();
+      for (const q of db.listQueue()) db.updateQueueItem(q.id, { status: 'resolved' });
+      for (const x of db.listStacks()) if (x.composeFile) db.updateStack(x.name, { tier: 'auto-minor', pendingUpdates: [] });
+      const { page, context } = await openPage(browser, fresh, w);
+      const need = (kind: string) => page.locator(`[data-testid="need"][data-kind="${kind}"]`);
+      const home = async () => {
+        await page.goto('about:blank');
+        await page.goto(`${fresh.url}/#/overview`);
+        await page.getByRole('heading', { level: 1 }).waitFor();
+      };
+      const part = (name: string) => db.getStack(name)!.containers[0]!;
+      try {
+        await home();
+        await page.waitForTimeout(400);
+        assert.equal(await page.getByTestId('needs-you').count(), 0, `nothing to do shows no list: ${await page.locator('main').innerText().then((t) => t.slice(0, 300))}`);
+        await shot(page, 'p6-quiet', w);
+
+        db.sqlite.prepare('UPDATE containers SET health = ? WHERE stack_name = ?').run('unhealthy', 'stack-16');
+        db.updateStack('stack-17', { tier: 'unassigned' });
+        db.setStackHold('stack-18', { since: at, reason: 'The old version did not start again.' });
+        const big = part('stack-24');
+        db.updateStack('stack-24', { tier: 'auto-minor', tags: ['protected'], pendingUpdate: { serviceName: big.serviceName, containerName: big.name, currentTag: '2.0', newTag: '3.0', semverDiff: 'major', watcher: 'wud', detectedAt: at } });
+        for (let i = 0; i < 9; i++) db.addBackup({ id: `old-${i}`, stackName: 'stack-22', driver: 'volume-tar', backend: 'zstd', fromTag: '1', location: `/backups/old-${i}`, sizeBytes: 1000, createdAt: at, verified: true });
+        db.updateSettings({ genericWebhookUrl: 'http://127.0.0.1:9/none' });
+        db.updateSettings({ genericWebhookStatus: { ok: false, at, message: 'connection refused' } });
+        const job = db.enqueue({ stackName: 'stack-23', containerName: null, kind: 'manual-task', summary: 'The app does not start', payload: {}, actor: 'admin' });
+        assert.ok(job);
+        db.updateQueueItem(job.id, { status: 'escalated', lastError: 'The agent found no fix' });
+        await home();
+        await page.getByTestId('needs-you').waitFor();
+        await shot(page, 'p6-needs-you', w);
+        assert.equal(await sidewaysOverflow(page), 0);
+        assert.deepEqual((await seriousA11y(page)).map((v) => a11yKey('needs-you', v)), []);
+        const text = async (kind: string) => (await need(kind).allInnerTexts()).join('\n');
+        assert.match(await text('app'), /stack-16: The app runs, but fails its health check[\s\S]*Restart/);
+        assert.match(await text('app'), /stack-18: On hold[\s\S]*did not start again[\s\S]*start it again/);
+        assert.match(await text('level'), /stack-17 is new[\s\S]*Use the suggestion/);
+        assert.match(await text('update'), /2\.0 to 3\.0 waits for you[\s\S]*protected[\s\S]*Open it/);
+        assert.match(await text('backups'), /stack-22: Old backups are not being removed: \d+ are kept[\s\S]*Open its backups/);
+        assert.match(await text('alerts'), /Alerts are not reaching the generic webhook[\s\S]*Send a test/);
+        assert.match(await page.getByTestId('escalated-item').innerText(), /found no fix[\s\S]*Retry[\s\S]*Dismiss/);
+
+        // A test that fails again says why, on its line.
+        await need('alerts').getByRole('button').click();
+        await need('alerts').getByText(/Still failing: .*\. Check the address/).waitFor({ timeout: 15_000 });
+        assert.doesNotMatch(await text('alerts'), /Request failed/, 'the real reason, not a number');
+        // The fixes: each line goes away.
+        await need('app').filter({ hasText: 'stack-16' }).getByRole('button').click();
+        await page.waitForTimeout(1000);
+        assert.match(await need('app').filter({ hasText: 'stack-16' }).innerText(), /Working/, 'the line stays while Docker works');
+        await need('app').filter({ hasText: 'stack-16' }).getByRole('alert').getByText('That did not work: env file /stacks/stack-16/missing.env not found').waitFor({ timeout: 15_000 });
+        await page.waitForTimeout(1000);
+        assert.equal(await need('app').filter({ hasText: 'stack-16' }).getByRole('alert').count(), 1, 'the reason stays');
+        await shot(page, 'p6-says-why', w);
+        db.sqlite.prepare("UPDATE containers SET state = 'exited', health = 'none', exit_code = 1 WHERE stack_name = ?").run('stack-16');
+        await home();
+        await need('app').filter({ hasText: 'The app stopped, and nobody asked for it.' }).getByRole('button', { name: /^Start/ }).click();
+        await need('app').filter({ hasText: 'stack-16' }).waitFor({ state: 'detached', timeout: 15_000 });
+        await need('app').filter({ hasText: 'stack-18' }).getByRole('button').click();
+        await page.getByRole('dialog', { name: 'Start stack-18 again?' }).getByRole('button', { name: 'Start it again' }).click();
+        await need('app').filter({ hasText: 'stack-18' }).waitFor({ state: 'detached', timeout: 15_000 });
+        assert.equal(db.getStack('stack-18')?.hold ?? null, null);
+        await need('level').getByRole('button').click();
+        await need('level').waitFor({ state: 'detached', timeout: 15_000 });
+        assert.equal(db.getStack('stack-17')?.tier, 'agent-only', 'it has a database');
+        await page.getByTestId('escalated-item').getByRole('button', { name: 'Dismiss' }).click();
+        await page.getByTestId('escalated-item').waitFor({ state: 'detached' });
+        // The rest opens the exact place.
+        await need('update').getByRole('button').click();
+        await page.getByRole('dialog', { name: 'stack-24', exact: true }).waitFor();
+      } finally {
+        await context.close();
+        await fresh.close();
+      }
+    });
+
+    it('0.3.0: the colours follow the theme, whatever the computer is set to', async () => {
+      const { page, context } = await openPage(browser, s, w);
+      try {
+        await page.goto(s.url);
+        await openStack(page, 'stack-16');
+        await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
+        const read = async (theme: string) => {
+          await page.evaluate((t) => {
+            document.documentElement.setAttribute('data-theme', t);
+            document.documentElement.classList.toggle('dark', t !== 'daylight');
+          }, theme);
+          await page.waitForTimeout(250);
+          return page.evaluate(() => [...document.querySelectorAll('button, [data-slot="badge"], input')].map((el) => { const x = getComputedStyle(el); return `${x.backgroundColor} ${x.borderColor} ${x.color}`; }));
+        };
+        for (const theme of ['sisyphus', 'obsidian', 'duskwood', 'midnight', 'forest', 'daylight']) {
+          await page.emulateMedia({ colorScheme: 'light' });
+          const light = await read(theme);
+          await page.emulateMedia({ colorScheme: 'dark' });
+          assert.deepEqual(await read(theme), light, theme);
+          if (w.width === 1440) await shot(page, `p5-theme-${theme}`, w);
+        }
+      } finally {
+        await context.close();
       }
     });
 

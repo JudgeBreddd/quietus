@@ -210,6 +210,22 @@ export interface PendingUpdate {
    * version of it, so no tier installs it on its own (database-guard.ts).
    */
   databaseHold?: 'major' | 'unproven';
+  /** 0.3.0: set on read for the UI (never stored): why this update waits; absent when it runs at the next check (waits.ts). */
+  wait?: UpdateWait;
+  /** 0.3.0, for the page: its data has to be moved, and Quietus can do that here. */
+  move?: boolean;
+}
+
+/** 0.3.0: a wait is a note: the reason, what ends it, since when, and where to read about the update. */
+export interface UpdateWait {
+  why: string;
+  ends: string;
+  /** Only the owner can end it. */
+  owner: boolean;
+  since: string;
+  /** When Quietus looks again by itself. */
+  next?: string;
+  link: string | null;
 }
 
 export type RecipeWayOut = 'rehearse' | 'click' | 'delete';
@@ -463,6 +479,10 @@ export interface QuietusSettings {
   agentMaxAttempts: number;
   /** C05: after an unattended update failed twice, send an agent at a copy by itself. Off by default; the owner's own "send an agent" is not gated by it. */
   agentOnFailedUpdate: boolean;
+  /** 0.3.0: folders on top of the stacks folder where Quietus looks for scripts that read an app's data before it moves it. */
+  moveScanDirs?: string[];
+  /** 0.3.0: `<stack> <file:line>` or `<stack> <container>`: the owner says this one is fine when the app moves. */
+  moveOutsideOk?: string[];
   /** 0.2.2: brief the owner on each new major version by itself, a few a day. Off by default: each one uses the AI plan. */
   briefBigUpdates: boolean;
   /** U02: Quietus logs what it would have done and does nothing by itself; the owner's own clicks still run. On for a new install (index.ts). */

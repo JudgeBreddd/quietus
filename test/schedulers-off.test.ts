@@ -89,6 +89,9 @@ function rig(t: TestContext, docker: FakeDocker): Rig {
         syncWud: job('wud'),
         checkFloatingTags: job('floating'),
         briefingTick: job('briefing'),
+        movesWhole: Promise.resolve(),
+        moveTick: job('move'),
+        moveDaily: job('move-daily'),
       },
       schedulersOff(env),
     );
@@ -123,7 +126,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
   });
 
   for (const [what, env] of [['unset', {}], ['empty', { QUIETUS_SCHEDULERS: '' }], ['on', { QUIETUS_SCHEDULERS: 'on' }]] as const) {
-    it(`${what}: the same eight timers, three delayed first runs and startup sweeps as before`, async (t) => {
+    it(`${what}: the same eleven timers, three delayed first runs and startup sweeps as before`, async (t) => {
       const owners: string[] = [];
       const docker = new FakeDocker({
         removeRestoreHelpers: async (owner) => {
@@ -138,8 +141,8 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       t.mock.method(console, 'log', (m: string) => void lines.push(m));
       await r.start(env);
       await settle();
-      // queue worker 5 s, health monitor 30 s, stats 60 s, backups / update window / WUD 15 min, floating tags / weekly digest 1 h
-      assert.deepEqual([...r.intervals].sort((a, b) => a - b), [5_000, 30_000, 60_000, 900_000, 900_000, 900_000, 3_600_000, 3_600_000, 3_600_000]);
+      // queue worker 5 s, health monitor 30 s, stats 60 s, backups / update window / moves / WUD 15 min, floating tags / weekly digest / briefing / the day after a move 1 h
+      assert.deepEqual([...r.intervals].sort((a, b) => a - b), [5_000, 30_000, 60_000, 900_000, 900_000, 900_000, 900_000, 3_600_000, 3_600_000, 3_600_000, 3_600_000]);
       assert.deepEqual([...r.timeouts].sort((a, b) => a - b), [4_000, 10_000, 30_000]);
       assert.deepEqual(owners, [instanceId(sandboxDataDir())], 'leftover helpers are looked for, with this Quietus as the owner');
       assert.ok(docker.called().includes('subscribeEvents'), 'the monitor listens to Docker events');
@@ -186,6 +189,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'backup-proof.ts': 2,
       'docker.ts': 1,
       'dump-files.ts': 1,
+      'moves/source.ts': 1, // a wait inside one job: until a copy's Postgres answers
       'notify.ts': 1,
       'push.ts': 1,
       'registry.ts': 1,

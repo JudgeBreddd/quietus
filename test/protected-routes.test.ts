@@ -178,6 +178,11 @@ const TABLE: Record<string, Row> = {
     `POST /api/agent-rehearsal/${p}`,
     { coveredBy: 'agent-rehearsal-api.test.ts: a token with no agent session on its copy gets 409; the step goes to its own session copy only' },
   ])),
+  // 0.3.0: the same kind of token, for the two containers of its own bench.
+  ...Object.fromEntries(['exec', 'try-move'].map((p) => [
+    `POST /api/agent-move/${p}`,
+    { coveredBy: 'moves-session.test.ts: only its own two containers, a move of its own stack only, nothing once the session is over' },
+  ])),
 };
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

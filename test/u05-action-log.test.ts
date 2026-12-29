@@ -23,7 +23,7 @@ describe('U05: who did what', () => {
   it('every changing route of the UI and the operator API is listed in action-log.ts', async (t) => {
     const r = await protectedRig(t);
     const missing = r.built.app.routes
-      .filter((x) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(x.method) && x.path.startsWith('/api/') && !/^\/api\/(auth|webhooks|agent|agent-rehearsal)\//.test(x.path))
+      .filter((x) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(x.method) && x.path.startsWith('/api/') && !/^\/api\/(auth|webhooks|agent|agent-rehearsal|agent-move)\//.test(x.path))
       .map((x) => ({ method: x.method, path: x.path.replace(/^\/api(\/v1)?/, '').replace(':op', 'restart').replace(/:\w+/g, 'x') }))
       .filter((x) => describeAction(x.method, x.path) === undefined);
     assert.deepEqual(missing, [], 'add a line to ACTIONS: the words for its work-log row, or null when it changes nothing');

@@ -1,7 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   BookmarkPlus,
   CheckCircle2,
   FileCode2,
@@ -13,7 +12,6 @@ import {
   RotateCcw,
   Terminal,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import type { BackupRecord, FleetStatsSnapshot, PendingUpdate, StackFileItem, StackImageInfo, StackRecord } from '@shared/types';
 import { forgetGaveUp } from '@shared/types';
@@ -37,6 +35,9 @@ import { backupNotes, floatingNote, formatBytes, formatRelative, putBackIfUnchan
 import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { LogsDialog } from './LogsDialog';
 import { PurgeDialog } from './PurgeDialog';
+import { ActionList, Choice, FaceCard, Option } from './StackActions';
+import { LEVEL_INFO, TAG_INFO, TIER_INFO, suggestedTier } from './choices';
+import { stackFace, updateLabel } from '@/lib/stack-face';
 import { SkipDialog } from './SkipDialog';
 import { ReleaseNotesDialog, type ReleaseNotesData } from './ReleaseNotesDialog';
 import {
@@ -48,10 +49,12 @@ import {
   type DrawerTab,
   confirmAgentLevel,
   confirmTier,
-  detectStackStatefulness,
   isProtected,
   updateChoices,
   LIFECYCLE_BUSY,
+  MAIN_BUSY,
+  OP_DONE,
+  OP_NAME,
   type Status,
   stoppedForBackup,
   TIER_FEEDBACK,
@@ -129,7 +132,7 @@ export function StackDetail(props: {
       const yes = await confirmAction({
         title: `Update ${p.serviceName} to ${p.newTag} now?`,
         description: `${p.semverDiff === 'major' ? 'This is a new major version: read its release notes first. ' : ''}Quietus installs it itself, without the agent, and puts the old version back if the new one does not come up healthy.`,
-        confirmLabel: 'Update Now',
+        confirmLabel: 'Update now',
       });
       if (!yes) return;
     }
@@ -160,6 +163,8 @@ export function StackDetail(props: {
       setBusy(false);
     }
   };
+  const face = stackFace(selected);
+  const suggested = suggestedTier(selected);
   const isSelf = selected.name === 'quietus' || selected.containers.some((c) => c.name === 'quietus');
   const fileContent = activeFilePath ? (fileDrafts[activeFilePath] ?? '') : '';
   const dirtyPaths = Object.keys(fileDrafts).filter((p) => fileDrafts[p] !== savedFiles[p]);
@@ -318,38 +323,114 @@ export function StackDetail(props: {
       </>
     );
 
+  async function backupNow() {
+    setBusy(true, 'Backing up…');
+    setStatusMsg(null);
+    try {
+      const res = await api.triggerBackup(selected.name);
+      const b = await api.stackBackups(selected.name);
+      setBackups(b.backups);
+      setStatusMsg(res.backup ? `Data backup created (${res.backup.driver} · ${formatBytes(res.backup.sizeBytes)}).` : 'Backup finished.');
+    } catch (err) {
+      setStatusError(err, 'Backup failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function askAgent() {
+    setQueueingAgent(true);
+    setStatusMsg(`Asking the agent to look at ${selected.name}...`, 'working');
+    try {
+      const pending = selected.pendingUpdate;
+      const prompt = pending
+        ? `Operator requested agent review of release notes and update ${pending.serviceName} (${pending.currentTag} -> ${pending.newTag}) if safe and permitted.`
+        : `Operator requested agent check on ${selected.name}`;
+      await api.enqueue(selected.name, 'manual-task', prompt);
+      setJustQueuedStack(selected.name);
+      setStatusMsg(`Queued ${selected.name} for the agent. Watch progress in Queue & Work Log.`);
+      setTimeout(() => setJustQueuedStack((cur) => (cur === selected.name ? null : cur)), 3000);
+      await onRefresh();
+    } catch (err) {
+      setStatusError(err, 'The agent was not asked');
+    } finally {
+      setQueueingAgent(false);
+    }
+  }
+
+  async function clearHold(start: boolean) {
+    setBusy(true, start ? MAIN_BUSY['clear-hold'] : undefined);
+    try {
+      await api.clearStackHold(selected.name, start);
+      setStatusMsg(start ? `Hold cleared on ${selected.name} and the app started.` : `Hold cleared on ${selected.name}.`);
+    } catch (err) {
+      setStatusError(err, `${start ? 'Clearing the hold and starting' : 'Clearing the hold'} failed`);
+    } finally {
+      try {
+        await onRefresh();
+      } finally {
+        setBusy(false);
+      }
+    }
+  }
+
+  /** One update, by its button here or the main button on top. A recipe with a cost: the server answers with its approval screen (409), never applies it. */
+  async function pressUpdate(p: PendingUpdate) {
+    const c = updateChoices(selected, p);
+    if (c.move) {
+      const yes = isProtected(selected) || (await confirmAction({
+        title: `Move ${p.serviceName} to ${p.newTag} now?`,
+        description: 'Quietus tries it on a copy first and compares everything. Only when nothing is missing, it stops the app and moves the real data.',
+        details: ['If anything fails, the old version comes back by itself.', 'The old data is kept for 30 days.'],
+        confirmLabel: 'Move now',
+        tone: 'warn',
+      }));
+      if (yes) await runUpdate(selected.name, p);
+    } else if (c.agent && !(c.now && waitsForApproval(p))) await runUpdate(selected.name, p);
+    else await updateNow(p);
+  }
+
+  async function mainAction() {
+    const act = face.main?.action;
+    if (act === 'clear-hold') await clearHold(true);
+    else if (act === 'start' || act === 'wake') await runLifecycle('up');
+    else if (act === 'restart') await runLifecycle('restart');
+    else if (act === 'backup') await backupNow();
+    else if (act === 'update' && face.update) await pressUpdate(face.update);
+  }
+
   async function runLifecycle(op: 'up' | 'recreate' | 'stop' | 'down' | 'restart' | 'pull' | 'clean-orphans') {
     if (!selected) return;
     // C02: a protected stack asks for its typed name instead (the server's 409; one box in apiFetch).
     if (op === 'down' && !isProtected(selected)) {
       const yes = await confirmAction({
-        title: `Compose Down ${selected.name}?`,
-        description: 'Removes the stack\'s containers and networks. Volumes and config files are kept.',
-        confirmLabel: 'Compose Down',
+        title: `Remove ${selected.name}, keep its data?`,
+        description: 'Takes the app off the server. Its data and settings files stay, and Start brings it back.',
+        confirmLabel: 'Remove, keep data',
       });
       if (!yes) return;
     }
     if (op === 'recreate' && !isProtected(selected)) {
       const yes = await confirmAction({
-        title: `Force recreate ${selected.name}?`,
-        description: 'Makes new containers even if nothing changed, so the stack is down for a moment. Fixes a lost network or a stuck container. Volumes and config files are kept.',
-        confirmLabel: 'Force Recreate',
+        title: `Rebuild ${selected.name}?`,
+        description: 'Makes the running parts new, even if nothing changed. The app is down for a moment. Its data and settings files stay.',
+        confirmLabel: 'Rebuild',
         tone: 'warn',
       });
       if (!yes) return;
     }
     if (op === 'clean-orphans' && !isProtected(selected)) {
       const yes = await confirmAction({
-        title: `Clean orphans on ${selected.name}?`,
-        description: 'Starts the stack and removes containers of this project that are no longer in its compose file. Volumes and config files are kept.',
-        confirmLabel: 'Clean Orphans',
+        title: `Remove leftovers of ${selected.name}?`,
+        description: 'Starts the app, and removes parts that are no longer in its settings file. Its data and settings files stay.',
+        confirmLabel: 'Remove leftovers',
       });
       if (!yes) return;
     }
     if (op === 'stop' && !isProtected(selected)) {
       const yes = await confirmAction({
         title: `Stop ${selected.name}?`,
-        description: 'Every container of the stack stops until someone starts it again. Volumes and config files are kept.',
+        description: 'The app is off until someone starts it again. Its data and settings files stay.',
         confirmLabel: 'Stop',
       });
       if (!yes) return;
@@ -366,9 +447,9 @@ export function StackDetail(props: {
       }
       await onRefresh();
       await loadStack(selected.name);
-      setStatusMsg(`Completed compose ${op} on ${selected.name}.`);
+      setStatusMsg(`${OP_DONE[op]} ${selected.name}.`);
     } catch (err) {
-      setStatusError(err, `Compose ${op} failed`);
+      setStatusError(err, `${OP_NAME[op]} failed`);
     } finally {
       setBusy(false);
     }
@@ -432,163 +513,53 @@ export function StackDetail(props: {
               {isSelf && <Badge variant="warning" className="mb-1">Self (protected)</Badge>}
               <CardDescription className="break-all">{selected.composeOverride || selected.composeFile || 'Compose path not mapped yet'}</CardDescription>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true, 'Backing up…');
-                  setStatusMsg(null);
-                  try {
-                    const res = await api.triggerBackup(selected.name);
-                    const b = await api.stackBackups(selected.name);
-                    setBackups(b.backups);
-                    setStatusMsg(
-                      res.backup
-                        ? `Data backup created (${res.backup.driver} · ${formatBytes(res.backup.sizeBytes)}).`
-                        : 'Backup finished.',
-                    );
-                  } catch (err) {
-                    setStatusError(err, 'Backup failed');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {doing('Backing up…', 'Backup', <Archive className="h-3.5 w-3.5" />)}
-              </Button>
-              <Button
-                size="sm"
-                variant={justQueuedStack === selected.name ? 'default' : 'outline'}
-                disabled={queueingAgent}
-                onClick={async () => {
-                  setQueueingAgent(true);
-                  setStatusMsg(`Queuing agent for ${selected.name}...`, 'working');
-                  try {
-                    const pending = selected.pendingUpdate;
-                    const prompt = pending
-                      ? `Operator requested agent review of release notes and update ${pending.serviceName} (${pending.currentTag} -> ${pending.newTag}) if safe and permitted.`
-                      : `Operator requested agent check on ${selected.name}`;
-                    await api.enqueue(selected.name, 'manual-task', prompt);
-                    setJustQueuedStack(selected.name);
-                    setStatusMsg(`Queued ${selected.name} for the agent (bypasses 24h circuit breaker). Watch progress in Queue & Work Log.`);
-                    setTimeout(() => setJustQueuedStack((cur) => (cur === selected.name ? null : cur)), 3000);
-                    await onRefresh();
-                  } catch (err) {
-                    setStatusError(err, 'Queue Agent failed');
-                  } finally {
-                    setQueueingAgent(false);
-                  }
-                }}
-              >
-                <Wrench className="h-3.5 w-3.5" />
-                {queueingAgent ? 'Queuing...' : justQueuedStack === selected.name ? 'Queued ✓' : 'Queue Agent'}
-              </Button>
-            </div>
+          </div>
+
+          <div className="mt-3">
+            <FaceCard
+              face={face}
+              disabled={busy || (face.state === 'update' && updatingStack !== null)}
+              label={face.main && doing(MAIN_BUSY[face.main.action], face.main.label)}
+              onMain={() => void mainAction()}
+            />
           </div>
 
           {selected.hold && (
-            <div role="alert" className="mt-3 flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm sm:flex-row sm:items-start sm:justify-between">
+            <div className="mt-3 flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 sm:flex-1">
-                <div className="font-medium text-destructive">On hold: a rollback or restore failed {formatRelative(selected.hold.since)}</div>
-                <p className="mt-1 break-words text-muted-foreground">{selected.hold.reason}</p>
-                <p className="mt-1 text-muted-foreground">Nothing updates or starts this stack until you check it and clear the hold.</p>
+                <div className="font-medium text-destructive">On hold since {formatRelative(selected.hold.since)}</div>
+                <p className="mt-1 text-muted-foreground">Nothing updates or starts this app until you check it and clear the hold.</p>
                 <p className="mt-1 text-muted-foreground">Containers set to restart: always can still come back by themselves after a Docker or host restart.</p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {([false, true] as const).map((start) => (
-                  <Button
-                    key={String(start)}
-                    size="sm"
-                    variant={start ? 'outline' : 'destructive'}
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await api.clearStackHold(selected.name, start);
-                        setStatusMsg(start ? `Hold cleared on ${selected.name} and the stack started.` : `Hold cleared on ${selected.name}.`);
-                      } catch (err) {
-                        setStatusError(err, `${start ? 'Clear hold and start' : 'Clearing the hold'} failed`);
-                      } finally {
-                        try {
-                          await onRefresh();
-                        } finally {
-                          setBusy(false);
-                        }
-                      }
-                    }}
-                  >
-                    {start ? 'Clear hold and start' : 'Clear hold'}
-                  </Button>
-                ))}
-              </div>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearHold(false)}>
+                Clear the hold, leave it stopped
+              </Button>
             </div>
           )}
 
-          {/* Lifecycle controls: routine ones first, the ones that stop or remove things apart (X11). */}
-          <div className="mt-3 space-y-2 border-t border-border pt-3">
-            <div role="group" aria-label="Routine actions" className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('up')}>
-                {doing(LIFECYCLE_BUSY.up, 'Up / Recreate')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || isSelf}
-                title={isSelf ? 'Quietus cannot recreate itself' : 'New containers even if nothing changed (keeps volumes & files)'}
-                onClick={() => void runLifecycle('recreate')}
-              >
-                {doing(LIFECYCLE_BUSY.recreate, 'Force Recreate')}
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('restart')}>
-                {doing(LIFECYCLE_BUSY.restart, 'Restart')}
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('pull')}>
-                {doing(LIFECYCLE_BUSY.pull, 'Pull')}
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void runLifecycle('clean-orphans')}>
-                {doing(LIFECYCLE_BUSY['clean-orphans'], 'Clean Orphans')}
-              </Button>
-            </div>
-            <div role="group" aria-label="Dangerous actions" className="flex flex-wrap items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2">
-              <span className="mr-1 text-[0.75rem] font-medium text-destructive">Dangerous</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || isSelf}
-                title={isSelf ? 'Quietus cannot stop itself' : 'Stop containers without removing them'}
-                onClick={() => void runLifecycle('stop')}
-              >
-                {doing(LIFECYCLE_BUSY.stop, 'Stop')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || isSelf}
-                title={isSelf ? 'Quietus cannot Compose Down itself' : 'Stop and remove stack containers (keeps volumes & files)'}
-                onClick={() => void runLifecycle('down')}
-              >
-                {doing(LIFECYCLE_BUSY.down, 'Compose Down')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || isSelf}
-                title={isSelf ? 'Quietus cannot purge itself' : 'Full cleanup: optionally remove named volumes (-v) and stack images'}
-                onClick={() => setPurgeOpen(true)}
-              >
-                Purge...
-              </Button>
-            </div>
+          <div className="mt-3">
+            <ActionList
+              key={selected.name}
+              busy={busy}
+              isSelf={isSelf}
+              doing={doing}
+              agentBusy={queueingAgent}
+              agentLabel={queueingAgent ? 'Asking...' : justQueuedStack === selected.name ? 'Asked ✓' : 'Ask the agent'}
+              run={(id) => {
+                if (id === 'backup') void backupNow();
+                else if (id === 'agent') void askAgent();
+                else if (id === 'delete') setPurgeOpen(true);
+                else void runLifecycle(id);
+              }}
+            />
           </div>
 
           {/* Sub-tabs */}
           <div className="mt-3 flex flex-wrap gap-1.5 border-b border-border pb-2">
             {(
               [
-                ['policy', 'Policy & Health'],
-                ['files', `Config Files (${files.length})`],
+                ['policy', 'Updates & rules'],
+                ['files', `Settings files (${files.length})`],
                 ['images-logs', `Images (${images.length}) & Logs`],
               ] as const
             ).map(([id, label]) => (
@@ -658,7 +629,7 @@ export function StackDetail(props: {
 
               {/* Containers & Image Versions */}
               <div className="space-y-1.5">
-                <div className="text-xs font-medium">Containers & Image Versions</div>
+                <div className="text-xs font-medium">{selected.containers.length > 1 ? `The ${selected.containers.length} parts of this app` : 'What runs'}</div>
                 <div className="space-y-1.5">
                   {selected.containers.map((c) => {
                     const isSelfCtn = c.name === 'quietus';
@@ -668,17 +639,17 @@ export function StackDetail(props: {
                         <div className="min-w-0">
                           <span className="font-medium">{c.name}</span>
                           {stoppedForBackup(selected, c) && <span className="ml-2 text-muted-foreground">stopped for the backup, comes back by itself</span>}
-                          <div className="break-all font-mono text-xs text-muted-foreground">Current: {c.image}</div>
+                          <div className="break-all font-mono text-xs text-muted-foreground">{c.image}</div>
                           {c.database && (selected.tier === 'auto-all' || selected.tier === 'auto-minor') && (
                             <div className="text-xs text-muted-foreground" data-testid="database-majors-note">
-                              database: majors need you
+                              {/postgres|pgvector|vectorchord/i.test(c.image) ? 'database: a big new version is tried on a copy first, then its data is moved' : 'database: big new versions need you'}
                             </div>
                           )}
                           {(() => {
                             const waiting = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name);
-                            const stuck = waiting && !updateChoices(selected, waiting).agent && !updateChoices(selected, waiting).now;
+                            const stuck = waiting && updateLabel(selected, waiting) === null && !waiting.heldReason;
                             const before = waiting && lastSkip(selected, waiting.serviceName);
-                            const move = waiting && manualMoveFor(selected, waiting.serviceName, waiting.newTag);
+                            const move = waiting && !waiting.move && manualMoveFor(selected, waiting.serviceName, waiting.newTag);
                             return (
                               <>
                                 {move && (
@@ -714,118 +685,6 @@ export function StackDetail(props: {
                           })()}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {(() => {
-                            // R14: each container row shows its own service's pending update.
-                            const cp = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name) ?? null;
-                            if (!cp) return <Badge variant="outline">Tag: {c.currentTag}</Badge>;
-                            const choices = updateChoices(selected, cp);
-                            const sends = choices.agent;
-                            return (
-                            <>
-                              <Badge variant="warning">Latest: {cp.newTag}</Badge>
-                              {(() => {
-                                const p = cp;
-                                const f = findFailedUpdate(selected, { serviceName: p.serviceName, tag: p.newTag, digest: p.digest });
-                                if (manualMoveFor(selected, p.serviceName, p.newTag) && !runningUpdate(selected)) return <Badge variant="destructive">Needs a manual move</Badge>;
-                                return f && f !== runningUpdate(selected) ? (
-                                  <Badge variant="destructive" className="min-w-0 max-w-full" title={f.message}>
-                                    <span className="truncate">
-                                      {f.retryAt ? `Download of ${f.tag} failed` : `Update to ${f.tag} ${wasInterrupted(f) ? 'was interrupted' : 'failed'}`} {formatRelative(f.failedAt)}
-                                    </span>
-                                  </Badge>
-                                ) : null;
-                              })()}
-                              {(choices.agent || choices.now) && (
-                              <Button
-                                size="sm"
-                                variant="default"
-                                className="h-6 px-2 text-[0.75rem]"
-                                // C03: a registry pending update with no digest is refused (409);
-                                // the row's hold line says why.
-                                disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
-                                title={cp.heldReason}
-                                data-testid="update-button"
-                                onClick={() => {
-                                  // A recipe with a cost: the server answers with the approval screen's recipe (409), never applies it.
-                                  if (sends && !(choices.now && waitsForApproval(cp))) void runUpdate(selected.name, cp);
-                                  else void updateNow(cp);
-                                }}
-                              >
-                                {(updatingStack?.stack === selected.name && updatingStack.service === cp.serviceName) || runningUpdate(selected)?.serviceName === cp.serviceName
-                                  ? 'Updating...'
-                                  : waitsForApproval(cp)
-                                    ? 'Review and approve'
-                                    : sends
-                                      ? 'Send to Agent'
-                                      : 'Update Now'}
-                              </Button>
-                              )}
-                              {sends && choices.now && !waitsForApproval(cp) && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 px-2 text-[0.75rem]"
-                                  disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
-                                  title="Install it here, without the agent"
-                                  data-testid="update-now"
-                                  onClick={() => void updateNow(cp)}
-                                >
-                                  Update Now
-                                </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-[0.75rem]"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  try {
-                                    const r = await api.releaseNotes(selected.name, cp.serviceName);
-                                    setReleaseNotesData({ stackName: selected.name, ...r.preview });
-                                    setReleaseNotesOpen(true);
-                                  } catch (err) {
-                                    setStatusError(err, 'Could not load the release notes');
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                Notes
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-[0.75rem]"
-                                disabled={busy || Boolean(selected.briefingNow)}
-                                title="An AI agent reads the release notes and open bug reports, then says go, wait or move. Takes a few minutes and uses your AI plan."
-                                data-testid="brief-me"
-                                onClick={async () => {
-                                  setStatusMsg(null);
-                                  try {
-                                    await api.briefUpdate(selected.name, cp.serviceName);
-                                    await onRefresh();
-                                  } catch (err) {
-                                    setStatusError(err, 'Could not start the briefing');
-                                  }
-                                }}
-                              >
-                                {selected.briefingNow === cp.serviceName ? 'Reading up...' : 'Brief me'}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-[0.75rem]"
-                                disabled={busy || updatingStack !== null}
-                                title="Hide this version, with a reason; a newer one is still offered"
-                                onClick={() => setSkipping(cp)}
-                              >
-                                Skip
-                              </Button>
-                              <RehearsalControls key={`${selected.name}/${cp.serviceName}`} stack={selected.name} pending={cp} disabled={busy || updatingStack !== null} />
-                            </>
-                          );
-                          })()}
                           <Badge
                             variant={
                               c.health === 'sleeping' || (c.state === 'exited' && c.exitCode === 0) || stoppedForBackup(selected, c)
@@ -843,7 +702,8 @@ export function StackDetail(props: {
                                   ? c.health
                                   : c.state}
                           </Badge>
-                          {!isRunning ? (
+                          {/* One part: the buttons on top do the same. */}
+                          {selected.containers.length < 2 ? null : !isRunning ? (
                             <Button
                               size="sm"
                               variant="outline"
@@ -915,6 +775,130 @@ export function StackDetail(props: {
                             </>
                           )}
                         </div>
+                        {(() => {
+                          // R14: each container row shows its own service's pending update.
+                          const cp = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name) ?? null;
+                          if (!cp) return null;
+                          const choices = updateChoices(selected, cp);
+                          const sends = choices.agent;
+                          return (
+                            <div className="basis-full space-y-2 border-t border-border pt-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-foreground">{cp.newTag === cp.currentTag ? `New build of ${cp.newTag}` : `New version: ${cp.currentTag} to ${cp.newTag}`}</span>
+                              {(() => {
+                                const p = cp;
+                                const f = findFailedUpdate(selected, { serviceName: p.serviceName, tag: p.newTag, digest: p.digest });
+                                if (!p.move && manualMoveFor(selected, p.serviceName, p.newTag) && !runningUpdate(selected)) return <Badge variant="destructive">Needs a manual move</Badge>;
+                                return f && f !== runningUpdate(selected) ? (
+                                  <Badge variant="destructive" className="min-w-0 max-w-full" title={f.message}>
+                                    <span className="truncate">
+                                      {f.retryAt ? `Download of ${f.tag} failed` : `Update to ${f.tag} ${wasInterrupted(f) ? 'was interrupted' : 'failed'}`} {formatRelative(f.failedAt)}
+                                    </span>
+                                  </Badge>
+                                ) : null;
+                              })()}
+                              </div>
+                              {cp.wait && cp !== face.update && <p className="text-muted-foreground">{cp.wait.why} {cp.wait.ends}</p>}
+                              <details data-testid="update-options">
+                                <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Choices for this update</summary>
+                                <ul className="mt-2 space-y-2">
+                                {(choices.agent || choices.now || choices.move) && (
+                                <Option does={sends ? 'An AI agent reads the release notes, backs up and updates. Uses your AI plan.' : choices.move ? 'Tried on a copy first. The old version comes back if anything is missing.' : 'Backs up, installs it, and puts the old version back if it does not come up healthy.'}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full"
+                                // C03: a registry pending update with no digest is refused (409);
+                                // the row's hold line says why.
+                                disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
+                                title={cp.heldReason}
+                                data-testid="update-button"
+                                onClick={() => void pressUpdate(cp)}
+                              >
+                                {(updatingStack?.stack === selected.name && updatingStack.service === cp.serviceName) || runningUpdate(selected)?.serviceName === cp.serviceName
+                                  ? 'Updating...'
+                                  : (updateLabel(selected, cp) ?? 'Update now')}
+                              </Button>
+                                </Option>
+                                )}
+                                {sends && choices.now && !waitsForApproval(cp) && (
+                                <Option does="Without the agent. Backs up first, and puts the old version back if it fails.">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="w-full"
+                                  disabled={busy || updatingStack !== null || Boolean(selected.activity) || Boolean(cp.heldReason)}
+                                  title="Install it here, without the agent"
+                                  data-testid="update-now"
+                                  onClick={() => void updateNow(cp)}
+                                >
+                                  Update now
+                                </Button>
+                                </Option>
+                                )}
+                                <Option does="Opens the release notes.">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    const r = await api.releaseNotes(selected.name, cp.serviceName);
+                                    setReleaseNotesData({ stackName: selected.name, ...r.preview });
+                                    setReleaseNotesOpen(true);
+                                  } catch (err) {
+                                    setStatusError(err, 'Could not load the release notes');
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                What is new
+                              </Button>
+                                </Option>
+                                <Option does="An AI agent reads the notes and open bug reports, and says go, wait or move. Uses your AI plan.">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full"
+                                disabled={busy || Boolean(selected.briefingNow)}
+                                title="An AI agent reads the release notes and open bug reports, then says go, wait or move. Takes a few minutes and uses your AI plan."
+                                data-testid="brief-me"
+                                onClick={async () => {
+                                  setStatusMsg(null);
+                                  try {
+                                    await api.briefUpdate(selected.name, cp.serviceName);
+                                    await onRefresh();
+                                  } catch (err) {
+                                    setStatusError(err, 'Could not start the briefing');
+                                  }
+                                }}
+                              >
+                                {selected.briefingNow === cp.serviceName ? 'Reading up...' : 'Ask AI first'}
+                              </Button>
+                                </Option>
+                                <Option does="Starts a closed copy of the app with it and compares. The real app keeps running.">
+                                  <RehearsalControls key={`${selected.name}/${cp.serviceName}`} stack={selected.name} pending={cp} disabled={busy || updatingStack !== null} />
+                                </Option>
+                                <Option does="Hides this version, with your reason. The next one is offered again.">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full"
+                                disabled={busy || updatingStack !== null}
+                                title="Hide this version, with a reason; a newer one is still offered"
+                                onClick={() => setSkipping(cp)}
+                              >
+                                Skip this one
+                              </Button>
+                                </Option>
+                                </ul>
+                              </details>
+                            </div>
+                          );
+                        })()}
                         {/* C03: the server says the tag floats (registry.ts imageFloats); the note takes its own line. */}
                         {floatingNote(c) && (
                           <div
@@ -991,63 +975,53 @@ export function StackDetail(props: {
 
               {/* Update Tier */}
               <div className="space-y-2">
-                {(() => {
-                  const hint = detectStackStatefulness(selected);
-                  return (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-1.5 font-medium">
-                        Update Tier <InfoTip text="Pick how hands-off you want this app to be. Takes effect immediately." />
-                        <SetByLabel label={byLabel.tier} />
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant={hint.variant} className="px-1.5 text-[0.6875rem]">
-                          {hint.label}
-                        </Badge>
-                        <span className="text-[0.75rem] text-muted-foreground">{hint.suggestedTier}</span>
-                      </div>
-                    </div>
-                  );
-                })()}
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium">
+                  Updates <InfoTip text="How much Quietus does by itself. Takes effect at once." />
+                  <SetByLabel label={byLabel.tier} />
+                </div>
+                <div role="group" aria-label="Updates" className="grid gap-1.5 sm:grid-cols-2">
                   {TIERS.map((tier) => (
-                    <Button
+                    <Choice
                       key={tier}
-                      size="sm"
-                      variant={selected.tier === tier ? 'default' : 'outline'}
+                      raw={tier}
+                      {...TIER_INFO[tier]}
+                      mark={suggested.tier === tier ? 'Suggested' : undefined}
+                      on={selected.tier === tier}
                       disabled={Boolean(byLabel.tier)}
-                      onClick={async () => {
+                      onPick={async () => {
                         if (!(await confirmTier(selected, tier))) return;
                         const text = tierNote(selected.pendingUpdate, tier, TIER_FEEDBACK[tier]);
                         saveField(selected.name, { tier }, '', undefined, () => setUndoNote({ group: 'tier', text, previous: { tier: selected.tier }, saved: tier }));
                       }}
-                    >
-                      {tier}
-                    </Button>
+                    />
                   ))}
                 </div>
+                <p className="text-xs text-muted-foreground">Suggested: {TIER_INFO[suggested.tier].name}, because {suggested.why}.</p>
                 {undoNote?.group === 'tier' && renderUndo(undoNote)}
               </div>
 
               {/* Behavior & Custom Organizational Tags */}
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-medium">
-                  Behavior & Custom Tags{' '}
+                  Rules and your own tags{' '}
                   <InfoTip text="Built-in tags change behavior (blue-green, protected, http-probe, no-auto-heal). Custom tags (like overwatch, media, dev-space) are purely for grouping and filtering." />
                   <SetByLabel label={byLabel.tags} />
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div role="group" aria-label="Rules" className="grid gap-1.5 sm:grid-cols-2">
                   {COMMON_TAGS.map((tag) => (
-                    <Button
+                    <Choice
                       key={tag}
-                      size="sm"
-                      variant={selected.tags.includes(tag) ? 'secondary' : 'outline'}
+                      raw={tag}
+                      name={TAG_INFO[tag]?.name ?? tag}
+                      does={TAG_INFO[tag]?.does ?? ''}
+                      mark={selected.tags.includes(tag) ? '✓ on' : undefined}
+                      on={selected.tags.includes(tag)}
                       disabled={tagLocked(tag)}
-                      onClick={() => void toggleTag(selected, tag)}
-                    >
-                      {selected.tags.includes(tag) ? '✓ ' : '+ '}
-                      {tag}
-                    </Button>
+                      onPick={() => void toggleTag(selected, tag)}
+                    />
                   ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
                   {selected.tags
                     .filter((t) => !COMMON_TAGS.includes(t))
                     .map((tag) => (
@@ -1092,22 +1066,21 @@ export function StackDetail(props: {
               {/* API Permission Level */}
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-medium">
-                  Agent Permission Level <InfoTip text="How much power a sandboxed agent gets on this stack. Customize L0–L3 under Agents & API." />
+                  What an agent may do here <InfoTip text="The most an AI agent may do on this app. Change what each level holds under Agents & API." />
                 </div>
-                <div className="flex gap-1.5">
+                <div role="group" aria-label="What an agent may do" className="grid gap-1.5 sm:grid-cols-2">
                   {API_TIERS.map((lvl) => (
-                    <Button
+                    <Choice
                       key={lvl}
-                      size="sm"
-                      variant={selected.apiTier === lvl ? 'default' : 'outline'}
-                      onClick={async () => {
+                      raw={lvl}
+                      {...LEVEL_INFO[lvl]}
+                      on={selected.apiTier === lvl}
+                      onPick={async () => {
                         if (!(await confirmAgentLevel(selected, lvl))) return;
                         const text = `Saved: future agent runs on ${selected.name} capped at ${lvl}.`;
                         saveField(selected.name, { apiTier: lvl }, '', undefined, () => setUndoNote({ group: 'apiTier', text, previous: { apiTier: selected.apiTier }, saved: lvl }));
                       }}
-                    >
-                      {lvl}
-                    </Button>
+                    />
                   ))}
                 </div>
                 {undoNote?.group === 'apiTier' && renderUndo(undoNote)}
@@ -1279,7 +1252,7 @@ export function StackDetail(props: {
                   </div>
                 </div>
                 {backups.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No volume/DB backups recorded yet (click Backup above to create one).</p>
+                  <p className="text-xs text-muted-foreground">No backups yet. Press Back up now to make one.</p>
                 ) : (
                   // R07 round 3 P3-2: a record whose Restic forget Quietus gave up on stays visible past the first 4, with a retry.
                   [...backups.slice(0, 4), ...backups.slice(4).filter(forgetGaveUp)].map((b) => (
@@ -1359,7 +1332,7 @@ export function StackDetail(props: {
           {drawerTab === 'files' && (
             <div className="space-y-3">
               <div className="flex items-center gap-1.5 text-xs font-medium">
-                <FileCode2 className="h-3.5 w-3.5" /> Jailed Stack Config Files
+                <FileCode2 className="h-3.5 w-3.5" /> Settings files of this app
                 <InfoTip text="Only text config files (< 1 MB) inside this stack's folder appear here. Every save writes a .bak snapshot and validates compose YAML first." />
               </div>
               <div className="flex flex-wrap gap-1.5">

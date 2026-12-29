@@ -11,12 +11,13 @@
  * All host paths here are the same inside Quietus (rehearsal dir and stacks dir are same-path mounts).
  */
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, mkdir, realpath, rmdir, statfs, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { REHEARSAL_LABEL, forbiddenSource } from './copy-def.js';
+import { REHEARSAL_LABEL, REHEARSAL_PREFIX, forbiddenSource } from './copy-def.js';
 import { type DbEngine, type LiveMount, type MountPlan, type MountStep, SNIFF_MARKERS, SNIFF_SQLITE, dumpCommand, loadScript, parseDuMb, scanDump } from './mounts.js';
 
 const execFileAsync = promisify(execFile);
@@ -40,7 +41,8 @@ export interface Bind {
 export function helperArgs(id: string, image: string, binds: readonly Bind[], cmd: readonly string[], owner = ''): string[] {
   const [entry, ...rest] = cmd;
   if (!entry) throw new Error('helper needs a command');
-  const args = ['run', '--rm', '--network', 'none', '--label', `${REHEARSAL_LABEL}=${id}`, ...ownerLabel(owner), '--user', '0:0', '--security-opt', 'no-new-privileges'];
+  // Named, so a sweep knows it when Quietus was killed before the helper ended (sweep.ts goes by name and label).
+  const args = ['run', '--rm', '--network', 'none', '--label', `${REHEARSAL_LABEL}=${id}`, ...ownerLabel(owner), '--name', `${REHEARSAL_PREFIX}${id}-h-${randomBytes(6).toString('hex')}`, '--user', '0:0', '--security-opt', 'no-new-privileges'];
   for (const b of binds) {
     const usable = b.volume ? /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(b.source) : !/[,\n]/.test(b.source) && path.isAbsolute(b.source);
     if (!usable) throw new Error(`helper bind source not usable: ${b.source}`);
@@ -252,11 +254,15 @@ export async function runSteps(plan: MountPlan, deps: RunStepsDeps): Promise<voi
 /** A rehearsal id: `newRehearsalId()` is 6 random bytes in hex. */
 export const ID_SHAPE = /^[0-9a-f]{12}$/;
 
+/** The file in a run's folder that says which Quietus made it. */
+export const RUN_MARKER = '.qreh';
+
 /**
  * Empties and removes a rehearsal's scratch dir, which must be a direct child of `root` (the qreh/ folder). Overlay
  * volumes must be removed first. The helper binds `root`, not the scratch dir, and runs `find /r/<name>`: find never
  * follows a starting point that is a symlink, so a scratch dir swapped for a link after the caller's check is left
- * alone instead of followed; -xdev keeps it off any other disk mounted inside.
+ * alone instead of followed; -xdev keeps it off any other disk mounted inside. The marker stays until the rest is gone: a
+ * stop halfway leaves a folder the next sweep still knows as its own.
  */
 export async function removeScratch(run: DockerRun, id: string, image: string, root: string, scratchDir: string, owner = ''): Promise<void> {
   const rel = path.relative(path.resolve(root), path.resolve(scratchDir));
@@ -265,6 +271,7 @@ export async function removeScratch(run: DockerRun, id: string, image: string, r
   }
   // Only a rehearsal's own folder, whatever the caller checked (review 3 P3): never .quietus-owner or a stray name.
   if (!ID_SHAPE.test(rel)) throw new Error(`scratch dir ${scratchDir} is not a rehearsal folder (name is not a rehearsal id)`);
-  await run(helperArgs(id, image, [{ source: path.resolve(root), target: '/r' }], ['find', `/r/${rel}`, '-xdev', '-mindepth', '1', '-delete'], owner));
+  await run(helperArgs(id, image, [{ source: path.resolve(root), target: '/r' }], ['find', `/r/${rel}`, '-xdev', '-mindepth', '1', '!', '-path', `/r/${rel}/${RUN_MARKER}`, '-delete'], owner));
+  await rm(path.join(scratchDir, RUN_MARKER), { force: true });
   await rmdir(scratchDir);
 }
