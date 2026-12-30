@@ -1,9 +1,10 @@
 name: Bot automerge
 
 # Patch and minor updates from Dependabot merge themselves once the checks the branch rule requires are green.
-# pull_request_target runs this file as it is on main, with a token that may merge. Never check out the pull request here.
+# Not pull_request_target: GitHub blocks it on public repositories. A pull request from a fork gets a read-only token here, so
+# only a branch in this repository can merge itself. Never check out the pull request here.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
 
 permissions: {}
