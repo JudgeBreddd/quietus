@@ -18,7 +18,19 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      # Fails when a commit is not Dependabot's own, so nothing pushed onto its branch merges by itself.
+      # fetch-metadata looks at the first commit only. Anything pushed onto Dependabot's branch turns automerge off again.
+      - name: Every commit is Dependabot's own
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          COMMITS: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits
+        run: |
+          others=$(gh api "$COMMITS" --paginate --jq '.[] | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow" or (.commit.verification.verified | not)) | .sha')
+          if [ -n "$others" ]; then
+            gh pr merge --disable-auto "$PR_URL" || true
+            echo "::error::Not merging by itself. Commits that are not Dependabot's: $others"
+            exit 1
+          fi
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Merge once the required checks are green
