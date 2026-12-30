@@ -2139,9 +2139,11 @@ export function createApp(deps: AppDeps) {
       for (const stack of db.listStacks()) {
         const list = stack.pendingUpdates ?? [];
         // 0.2.2: a container WUD could not check keeps its row, unless it runs that version by now; a WUD that lists
-        // nothing has not scanned yet, so nothing is cleared.
+        // nothing has not scanned yet, so nothing is cleared. One that Sablier put to sleep is not checked either: WUD
+        // looks at running containers only, and an app that sleeps through its night window would never get its update.
+        const asleep = db.asleep(stack.name);
         const unknown = (p: PendingUpdate) =>
-          empty || (unchecked.has(p.containerName) && (p.newTag === p.currentTag || stack.containers.find((ct) => ct.name === p.containerName)?.currentTag !== p.newTag));
+          empty || ((unchecked.has(p.containerName) || asleep.includes(p.containerName)) && (p.newTag === p.currentTag || stack.containers.find((ct) => ct.name === p.containerName)?.currentTag !== p.newTag));
         const keep = list.filter((p) => p.watcher !== 'wud' || reported.has(p.containerName) || unknown(p));
         if (keep.length !== list.length) db.updateStack(stack.name, { pendingUpdates: keep });
       }

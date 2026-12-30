@@ -134,6 +134,21 @@ describe('R14: WUD sync keeps one pending update per service', () => {
     assert.deepEqual(r.db.getStack('app')?.pendingUpdates?.map((p) => `${p.serviceName}:${p.newTag}`), ['web:1.1.0']);
   });
 
+  it('an app Sablier put to sleep keeps its pending update; one that is awake, or that runs it by now, does not', async (t) => {
+    const r = rig(t);
+    r.db.updateStack('app', { tier: 'unassigned' });
+    const waiting = () => (r.db.getStack('app')?.pendingUpdates ?? []).map((p) => `${p.serviceName}:${p.newTag}`).sort();
+    await r.poll();
+    r.db.markAsleep('app', ['app']);
+    // WUD lists another app only: neither container of this one.
+    r.report([['other', '2.0.0']]);
+    await r.poll();
+    assert.deepEqual(waiting(), ['web:1.1.0'], 'only the sleeping one is kept');
+    r.runs('web', '1.1.0');
+    await r.poll();
+    assert.deepEqual(waiting(), [], 'it runs that version by now');
+  });
+
   it('0.2.2: a container WUD could not check keeps its pending update; one it found up to date, or that runs it by now, does not', async (t) => {
     const r = rig(t);
     r.db.updateStack('app', { tier: 'unassigned' });
