@@ -1,17 +1,22 @@
+# A version waits until it is 3 days old; security fixes do not wait. Patch and minor updates merge themselves once CI is
+# green (.github/workflows/bot-automerge.yml). A major version waits for a person.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
     groups:
       minor-and-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
     groups:
       actions:
-        patterns: ['*']
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
