@@ -83,6 +83,14 @@ describe('applyMove', () => {
     assert.deepEqual(parse(e.text), was);
     assert.match(e.text, /^# my app/);
   });
+  it('a PGDATA inside its own data folder is dropped with the old folder, in both ways to write it', () => {
+    const list = applyMove(COMPOSE.replace('      - POSTGRES_USER=app\n', '      - POSTGRES_USER=app\n      - PGDATA=/var/lib/postgresql/data/pgdata\n'), parseMove(move(pg)), at);
+    assert.equal(list.text, applyMove(COMPOSE, parseMove(move(pg)), at).text);
+    const map = COMPOSE.replace('      - POSTGRES_USER=app\n', '      POSTGRES_USER: app\n      PGDATA: /var/lib/postgresql/data/pgdata\n');
+    assert.deepEqual(parse(applyMove(map, parseMove(move(pg)), at).text).services.db, { image: PG18, environment: { POSTGRES_USER: 'app' }, volumes: ['/data/app-db-18:/var/lib/postgresql'] });
+    const only = COMPOSE.replace('POSTGRES_USER=app', 'PGDATA=/var/lib/postgresql/data');
+    assert.equal(parse(applyMove(only, parseMove(move(pg)), at).text).services.db?.environment, undefined);
+  });
   it('a folder named after the old version gets the new number, not a second one', () => {
     const e = applyMove(COMPOSE.replace('/data/app-db:', '/data/app-db-15:'), parseMove(move(pg)), at);
     assert.equal(e.folders[0]?.to, '/data/app-db-18');
@@ -111,7 +119,7 @@ describe('applyMove', () => {
     no(COMPOSE.replace(':15-', ':18-'), pg, /not newer/);
     no(COMPOSE, { ...pg, service: 'gone' }, /not in the compose file/);
     no(COMPOSE, { ...add, name: 'db' }, /already exists/);
-    no(COMPOSE.replace('POSTGRES_USER=app', 'PGDATA=/x'), pg, /PGDATA/);
+    for (const v of ['=/x', '=/var/lib/postgresql/data/../x', '=/var/lib/postgresql/database', '=${WHERE}', '=/var/lib/postgresql/data/${V}', '=', '']) no(COMPOSE.replace('POSTGRES_USER=app', `PGDATA${v}`), pg, /PGDATA/);
     no('services:\n  db: &d\n    image: postgres:15\n  app: *d\n', { type: 'set-image', service: 'app', image: PG18 }, /alias|not in the compose/);
   });
   it('reads the major version from a tag', () => {

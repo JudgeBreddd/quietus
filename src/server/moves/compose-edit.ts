@@ -65,6 +65,33 @@ function setEnv(doc: YAML.Document, svc: string, name: string, value: string): v
   } else doc.setIn([...at, name], value);
 }
 
+/**
+ * A PGDATA inside the service's own data folder only names a subfolder. The move drops it: the new image keeps its data in
+ * the new folder by itself. Any other PGDATA (another place, a variable) stays refused: the data may be elsewhere.
+ */
+function dropOwnPgdata(doc: YAML.Document, svc: string, target: string): void {
+  const at = ['services', svc, 'environment'];
+  const env = doc.getIn(at);
+  const text = (x: unknown): string => String(YAML.isScalar(x) ? x.value : x);
+  let value: string | null = null;
+  if (YAML.isMap(env) && env.has('PGDATA')) value = text(env.get('PGDATA'));
+  else if (YAML.isSeq(env)) {
+    const own = env.items.map(text).filter((x) => x.split('=')[0]?.trim() === 'PGDATA');
+    if (own.length === 1) value = own[0]?.slice('PGDATA='.length) ?? '';
+    else if (own.length) value = '';
+  }
+  if (value === null) {
+    // Named in a way this does not read (a merge, a nested alias): not ours to guess.
+    if (JSON.stringify(env ?? '').includes('PGDATA')) throw new Error(`${svc}: sets PGDATA itself; Quietus cannot tell where the new data goes`);
+    return;
+  }
+  const dir = path.posix.normalize(value).replace(/\/+$/, '');
+  if (value.includes('$') || (dir !== target && !dir.startsWith(`${target}/`))) throw new Error(`${svc}: sets PGDATA to a place outside its data folder; Quietus cannot tell where the new data goes`);
+  if (YAML.isMap(env)) env.delete('PGDATA');
+  else if (YAML.isSeq(env)) env.items = env.items.filter((x) => text(x).split('=')[0]?.trim() !== 'PGDATA');
+  if ((YAML.isMap(env) || YAML.isSeq(env)) && !env.items.length) doc.deleteIn(at);
+}
+
 export const passwordVar = (helper: string): string => `${helper.replaceAll('-', '_').toUpperCase()}_PASSWORD`;
 
 /** Compose reads `$` as the start of a variable; what the author wrote is text, only our own `${VAR}` is one. */
@@ -94,7 +121,7 @@ export function applyMove(text: string, move: Move, o: { stackDir: string }): Mo
       const only = data[0];
       if (!only || data.length !== 1) throw new Error(`${s.service}: expected one data folder of its own, found ${data.length}`);
       const to = `${only.source.replace(/-\d{1,2}$/, '')}-${neu}`;
-      if (doc.hasIn(['services', s.service, 'environment', 'PGDATA']) || JSON.stringify(doc.getIn(['services', s.service, 'environment']) ?? '').includes('PGDATA')) throw new Error(`${s.service}: sets PGDATA itself; Quietus cannot tell where the new data goes`);
+      dropOwnPgdata(doc, s.service, only.target);
       setMount(doc, s.service, only, to, postgresDataDir(neu));
       doc.setIn(['services', s.service, 'image'], s.image);
       folders.push({ service: s.service, from: only.source, to });
