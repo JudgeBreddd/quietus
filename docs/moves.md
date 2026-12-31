@@ -45,4 +45,4 @@ A new Postgres major needs no agent. For other moves an agent looks for the step
 - **Folders only.** A stack that keeps data in a named volume can't be moved yet.
 - **A running MySQL, MariaDB, MongoDB or InfluxDB** can't be copied for a move yet.
 - **Size.** Each folder must fit the copy limit, 5,000 MB (the setting `rehearsalCopyMaxMb`, not on the Settings page yet).
-- **Scripts elsewhere.** Quietus looks in your compose files, and in scripts in your stacks folder, for anything else that reads the app's data, and waits if it finds something. A cron job or script kept elsewhere is not found. Check those yourself first.
+- **Scripts elsewhere.** Quietus looks in your compose files, and in scripts in your stacks folder, for anything else that reads the app's data, and waits if it finds something. A container that only has a read-only view of the whole disk, such as a monitor or a dashboard, does not count. A cron job or script kept elsewhere is not found. Check those yourself first.

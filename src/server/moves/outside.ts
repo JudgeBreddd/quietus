@@ -45,10 +45,14 @@ export async function outsideLook(o: {
   ownDir: string;
 }): Promise<OutsideLook> {
   const out: OutsideLook = { hits: [], unread: [] };
+  // A monitor or dashboard that sees the whole disk read-only finds the new folder as it found the old one. Whole disk:
+  // the mount also covers the data of two other stacks; a read-only mount of one app's own folder still counts.
+  const wholeDisk = (own: StackRecord, m: StackRecord['containers'][number]['mounts'][number]): boolean =>
+    m.readOnly === true && o.stacks.filter((s) => s !== own && s.containers.some((c) => c.mounts.some((x) => x.source && x.source !== m.source && under(x.source, m.source)))).length >= 2;
   for (const s of o.stacks) {
     if (s.name === o.stack) continue;
     for (const c of s.containers) {
-      for (const f of o.folders) if (c.mounts.some((m) => m.source && (under(f, m.source) || under(m.source, f)))) out.hits.push({ where: `container ${c.name} (${s.name})`, names: f });
+      for (const f of o.folders) if (c.mounts.some((m) => m.source && (under(m.source, f) || (under(f, m.source) && !wholeDisk(s, m))))) out.hits.push({ where: `container ${c.name} (${s.name})`, names: f });
     }
   }
   // A generic name (`app.db`) would hit half the disk: a file name counts only when it is telling, or with its folder.
