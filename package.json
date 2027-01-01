@@ -1,6 +1,6 @@
 {
   "name": "quietus",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Self-healing Docker operations platform. Silence is the baseline.",
   "license": "MIT",
   "type": "module",

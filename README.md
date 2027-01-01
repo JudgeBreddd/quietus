@@ -115,9 +115,9 @@ The **Stacks** list marks each waiting update: `Major`, `Installs by itself` or 
 
 ## Status and known gaps
 
-Version 0.3.0. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
+Version 0.3.1. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
 
-**Tested:** every change runs about 2,300 unit tests, 234 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
+**Tested:** every change runs about 2,400 unit tests, 234 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
 
 **Known gaps:**
 
