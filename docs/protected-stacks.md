@@ -2,11 +2,22 @@
 
 Tag a stack `protected` for the ones you can't lose: photos, documents, passwords. It does two things.
 
-## Nothing happens to it without you
+## Nothing big happens to it without you
 
-- No automatic updates, whatever its policy says. Updates wait for you. **One exception:** on `auto-all`, an update that has to [move the app's data](moves.md) runs by itself once a backup of the stack was restored in a copy.
+What updates by itself depends on its policy:
+
+| Policy | By itself |
+|---|---|
+| `auto-minor` | Patch and minor updates, and new builds of a tag that names its version (`9`, `3.19`) |
+| `auto-all` | Only an update that has to [move the app's data](moves.md), once a backup of the stack was restored in a copy |
+| `agent-only`, `pinned`, `unassigned` | Nothing |
+
+- On `auto-minor`, each update starts with a backup. If no backup can be made, the update does not run. If the new version does not come up healthy, the old version and its data come back, you get an alert, and that version is not tried again.
+- Major versions, and tags that don't say how big the step is (`latest`), wait for you.
+- A backup leaves out folders over your size limit or tagged `backup:skip=`. The work log names them. That does not stop an update.
+- Add `window:02-05` if you want the updates at night only.
 - No agent job is ever started on the running app. An agent that looks for a move works on a copy, and [can read the data in it](moves.md#when-an-agent-is-involved).
-- An operator API key can only read and restart it.
+- An operator API key can only read and restart it. It can't change the policy.
 - Updating, stopping, restoring or untagging it takes the admin, who must type the stack's name.
 
 Backups still run.

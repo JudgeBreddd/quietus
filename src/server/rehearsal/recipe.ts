@@ -161,8 +161,8 @@ export type Gate = { go: true; notice: string | null } | { go: false; reason: st
 
 /**
  * D5 (spec § a9, § c): a recipe with costs waits for an owner click under `wait`; under `warn` it runs and the notice
- * lists the costs. A protected stack always waits: `autoUpdate` is `guardStack(stack, 'auto-update', 'scheduler')`,
- * so the protected rule lives in the guard alone. An owner click (`clicked`) releases the wait. Review P1-1: a recipe
+ * lists the costs. A protected stack always waits (`autoUpdate`), also on `auto-minor`, where it takes small updates
+ * by itself (0.3.1). An owner click (`clicked`) releases the wait. Review P1-1: a recipe
  * an agent wrote waits under both policies, with or without a cost line.
  */
 export function replayGate(r: Recipe, opts: { policy: CostlyRecipePolicy; autoUpdate: { ok: boolean }; clicked?: boolean }): Gate {

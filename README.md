@@ -88,12 +88,14 @@ Tags add to the policy. Set them on the stack's page:
 
 | Tag | Effect |
 |---|---|
-| `protected` | For data you can't lose. No automatic updates, except a [data move](docs/moves.md) if you set it to `auto-all`. No agent works on the running app; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
+| `protected` | For data you can't lose. On `auto-minor` it takes patch and minor updates by itself, after a backup; bigger ones wait for you. On any other policy nothing updates by itself, except a [data move](docs/moves.md) on `auto-all`. No agent works on the running app; to update or stop it, you type its name to confirm. Other stacks can't write to its data ([details and limits](docs/protected-stacks.md)) |
 | `shadow-dry-run` | First boots the new image in an isolated network, with your folders read-only. If it fails, the running stack is not touched |
 | `window:02-05` | Automatic updates run only between these hours (set `TZ` on the container, or it is UTC) |
 | `blue-green` | For apps without data: skips the backup, so the update is quicker (`protected` overrides this). Despite the name, two versions never run side by side |
 | `backup:skip=<path or volume>` | Leaves a large folder, such as a media library, out of backups |
 | `no-auto-heal` | Quietus never queues a repair for this stack |
+
+The **Stacks** list marks each waiting update: `Major`, `Installs by itself` or `Your choice`. So what is still there after a night is a major one, or one that needs your answer.
 
 ![A stack's page: one sentence on how it is doing, one main button, and the update policy in plain words](docs/images/stack.png)
 
@@ -113,9 +115,9 @@ Tags add to the policy. Set them on the stack's page:
 
 ## Status and known gaps
 
-Version 0.3.0. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
+Version 0.3.1. Quietus is new: start in watch-only mode, and keep your own backups of anything you can't lose.
 
-**Tested:** every change runs about 2,300 unit tests, 234 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
+**Tested:** every change runs about 2,400 unit tests, 236 browser tests, and 30 checks that update, break, restore and roll back throwaway stacks on a real Docker (Linux, amd64). The ARM image is built and started on an ARM machine at each release, and not tested further.
 
 **Known gaps:**
 

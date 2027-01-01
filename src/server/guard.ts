@@ -43,11 +43,14 @@ export function isProtected(stack: Pick<StackRecord, 'tags'>): boolean {
  * The one rule for the `protected` tag (C02). Pure: the caller logs a refusal with `logRefusal`.
  * An unprotected stack is always ok; on a protected one only the admin changes anything, and most changes need the
  * stack's name typed (`confirmName`). Nobody execs into a protected stack; an operator may restart it.
+ * 0.3.1: Quietus itself (its scheduler and the watchers) installs what `auto-minor` lets through: decideUpdateAction calls
+ * only a small step an auto-update there. On every other tier a protected stack's updates wait for the admin.
  */
 export function guardStack(stack: StackRecord, action: GuardAction, actor: GuardActor, confirmName?: string): GuardResult {
   if (!isProtected(stack) || ALWAYS_OK.has(action)) return { ok: true };
   if (action === 'exec') return { ok: false, status: 403, reason: `${stack.name} is protected: no exec, for anyone` };
   if (action === 'restart' && (actor === 'admin' || actor === 'operator')) return { ok: true };
+  if (action === 'auto-update' && stack.tier === 'auto-minor' && (actor === 'scheduler' || actor === 'watcher')) return { ok: true };
   if (actor !== 'admin' || action === 'auto-update') {
     return { ok: false, status: 403, reason: `${stack.name} is protected: ${action} needs the admin in the Quietus UI` };
   }
@@ -192,6 +195,12 @@ export function updateStackGuarded(
   const labelled = changesLabelledField(before, patch);
   if (labelled) {
     return { ok: false, status: 409, body: { error: `${name}'s compose file sets this with the label ${labelled.label}. Change or remove the label there, then recreate the stack.`, code: 'set-by-label', field: labelled.field, label: labelled.label } };
+  }
+  // 0.3.1: the tier decides whether a protected stack updates by itself, so only the admin picks it.
+  if (isProtected(before) && actor !== 'admin' && 'tier' in patch && patch.tier !== before.tier) {
+    const reason = `${name} is protected: only the admin in the Quietus UI changes how it updates`;
+    logRefusal(db, before, 'update', actor, reason);
+    return { ok: false, status: 403, body: { error: reason, code: 'protected', reason, stack: name, action: 'update' } };
   }
   const action = protectedChange(before, patch);
   const refused = action ? enforceGuard(db, before, action, actor, confirmName) : null;

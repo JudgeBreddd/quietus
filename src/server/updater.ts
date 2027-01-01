@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { activeSkip, withoutApplied } from './skips.js';
 import { manualMoveFor, manualMoveLine, moveCovers } from '../shared/manual-move.js';
-import { DOWNLOAD_RETRY_HOURS, findFailedUpdate, heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate, isPassingDownloadError, type UpdateTarget } from '../shared/failed-update.js';
+import { DOWNLOAD_RETRY_HOURS, findFailedUpdate, heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isPassingDownloadError, type UpdateTarget } from '../shared/failed-update.js';
 import { type Attempt, DEFAULT_LADDER_STOP_PATTERNS, runLadder } from './apply.js';
 import { compareData, type DataCheck } from './data-check.js';
-import { guardStack } from './guard.js';
+import { isProtected } from './guard.js';
+import { installsByItself } from './by-itself.js';
 import { holdSentence } from '../shared/recipe-hold.js';
 import type { ContainerRecord, FailedUpdate, PendingUpdate, RecipeWayOut, StackRecord } from '../shared/types.js';
 import { type BackupManager, detectBackupDriver, pinRestartPolicy } from './backups.js';
@@ -25,7 +26,7 @@ import { bare, type CostlyRecipePolicy, liveUnsupported, namedServices, type Rec
 import { redact } from './rehearsal/runner.js';
 import { AWAKE_SESSION, isUp, requestSession, sablierGroups, UPDATE_SESSION, usesSablier } from './sablier.js';
 import { runShadowDryRun, type ShadowDryRunResult } from './shadow.js';
-import { decideUpdateAction, isWithinUpdateWindow } from './watchers.js';
+import { isWithinUpdateWindow } from './watchers.js';
 import { NO_NETWORK } from './why.js';
 
 export interface UpdateExecutionResult {
@@ -159,7 +160,7 @@ export class StackUpdater {
    * The recipe gate (spec § a9), asked by executeUpdate on every update: the stack's latest recipe decides. null = no
    * recipe for this service, update as before. A recipe proven for another service is not this update's; one whose
    * target the live service already runs was applied by an earlier update (the update goes ahead without it). The
-   * update waits on the D5 cost gate (a protected stack always waits: the guardStack {ok} seam; an owner click
+   * update waits on the D5 cost gate (a protected stack always waits; an owner click
    * releases it), a step the live stack cannot take, a draft or stale recipe (provenAgainst must match the live
    * digest, the target digest and the live compose config), a recipe that no longer parses, or a live stack that
    * cannot be read.
@@ -224,8 +225,7 @@ export class StackUpdater {
     live: { oldDigest: string | null; composeHash: string } | null,
     clicked: boolean,
   ): { hold: string; wayOut: RecipeWayOut[] } | { notice: string | null } {
-    const policy = this.recipes?.policy() ?? 'wait';
-    const gate = replayGate(recipe, { policy, autoUpdate: guardStack(stack, 'auto-update', 'scheduler'), clicked });
+    const gate = this.recipeGate(stack, recipe, clicked);
     if (!gate.go) return { hold: `recipe ${gate.reason}`, wayOut: ['click', 'delete'] };
     if (!digest) {
       // P3-4: a click on a tag that is not the pending update, or a change outside Update.
@@ -269,6 +269,16 @@ export class StackUpdater {
   /** c04-ui round 2 P3: the recipe an update of `service` replays has a cost (the stacks list's label flag). */
   recipeCosts(stackName: string, service: string): boolean {
     return !!this.recipes?.store.forService(stackName, service)?.recipe?.costs.length;
+  }
+
+  /** 0.3.1: an update of `service` would stop at its recipe until the owner acts: it costs something (the gate replayChecks asks) or can't be read. */
+  recipeWaits(stack: StackRecord, service: string): boolean {
+    const found = this.recipes?.store.forService(stack.name, service);
+    return !!found && (!found.recipe || !this.recipeGate(stack, found.recipe, false).go);
+  }
+
+  private recipeGate(stack: StackRecord, recipe: Recipe, clicked: boolean): ReturnType<typeof replayGate> {
+    return replayGate(recipe, { policy: this.recipes?.policy() ?? 'wait', autoUpdate: { ok: !isProtected(stack) }, clicked });
   }
 
   async recipeBlocksOutsideUpdate(stack: StackRecord, service: string): Promise<string | null> {
@@ -645,22 +655,7 @@ export class StackUpdater {
         const stack = this.db.getStack(name);
         const pending = pendingFor(stack, serviceName);
         if (!stack || !pending) continue;
-        const decision = decideUpdateAction(stack, {
-          containerName: pending.containerName,
-          image: '',
-          currentTag: pending.currentTag,
-          newTag: pending.newTag,
-          semverDiff: pending.semverDiff,
-          watcher: pending.watcher,
-        });
-        if (decision !== 'auto-update') continue;
-        // C02: a protected stack's update waits for a human; refused (and logged) once when it arrived, skipped quietly here.
-        if (!guardStack(stack, 'auto-update', 'scheduler').ok) continue;
-        const win = isWithinUpdateWindow(stack.tags, now);
-        if (!win.allowed) continue;
-        // R02: a tag that already failed is never tried again automatically (a newer tag or a manual update is the retry),
-        // except a download that failed for a passing reason, once its wait is over.
-        if (isFailedUpdate(stack, { serviceName: pending.serviceName, tag: pending.newTag, digest: pending.digest })) continue;
+        if (!installsByItself(stack, pending, Date.now()) || !isWithinUpdateWindow(stack.tags, now).allowed) continue;
 
         let res: UpdateExecutionResult;
         try {
@@ -789,7 +784,7 @@ export class StackUpdater {
       const replays = plan && 'recipe' in plan ? plan : undefined;
       // C04: an unattended update that replays a rehearsed recipe climbs the failure ladder; an owner click is one try.
       res = await this.whileAwake(stack, [serviceName, ...mates], (awake) =>
-        replays && !req.clicked ? this.ladder(awake, serviceName, newTag, digest, replays, waitHours !== undefined) : this.applyUpdate(awake, serviceName, newTag, digest, replays),
+        replays && !req.clicked ? this.ladder(awake, serviceName, newTag, digest, replays, waitHours !== undefined) : this.applyUpdate(awake, serviceName, newTag, digest, replays, !req.clicked),
       );
       // R33: outside the ladder (whose alert appends it) the failure itself names what the restored backup did not hold:
       // this message is the failed-update record, the click's answer and the queued fix's summary.
@@ -798,6 +793,7 @@ export class StackUpdater {
       const said = err instanceof Error ? err.message : String(err);
       for (const s of mates) this.setFailedUpdate(stack.name, { ...target, serviceName: s }, said);
       await this.recordFailedUpdate(stack, target, said);
+      await this.tellProtected(stack, target, said, req);
       throw err;
     }
     // One that did not move after all keeps the records it had.
@@ -827,8 +823,18 @@ export class StackUpdater {
       if (move) res = { ...res, message: `${res.message.trim().replace(/\.$/, '')}. It needs a manual move first: ${move}` };
       for (const t of others()) this.setFailedUpdate(stack.name, t, res.message, move ? { manualMove: move } : {});
       await this.recordFailedUpdate(stack, target, res.message, move);
+      if (!res.alerted && !res.escalated && (await this.tellProtected(stack, target, res.message, req))) res = { ...res, alerted: true };
     }
     return res;
+  }
+
+  /** 0.3.1: no agent looks at a protected stack, so the owner hears of an update Quietus tried by itself and that failed. */
+  private async tellProtected(stack: StackRecord, target: UpdateTarget, message: string, req: UpdateRequest): Promise<boolean> {
+    if (req.clicked || !isProtected(stack)) return false;
+    const reason = redactSecrets(`The update of ${target.serviceName} to ${target.tag} failed: ${message.trim().replace(/\.$/, '')}. Quietus does not try this version again by itself.`);
+    this.db.addWorkLog({ queueId: null, stackName: stack.name, actor: 'quietus', provider: null, outcome: 'error', summary: reason, details: null }); // also with no alert channel set
+    await this.escalate({ stackName: stack.name, tier: stack.tier, apiTier: stack.apiTier, reason, uiUrl: this.publicUrl }, 'update-failed').catch(() => undefined);
+    return true;
   }
 
   /**
@@ -886,7 +892,7 @@ export class StackUpdater {
         if (why) return { ok: false, message: `the agent's recipe was not applied: ${why}`, logTail: '', restoreHealthy: true, refused: true };
       }
       const before = backsUp ? await check() : null;
-      res = await this.applyUpdate(now, serviceName, newTag, digest, recipe ? { recipe, notice: null, secrets: [...plan.secrets, ...recipeSecrets(recipe)] } : plan);
+      res = await this.applyUpdate(now, serviceName, newTag, digest, recipe ? { recipe, notice: null, secrets: [...plan.secrets, ...recipeSecrets(recipe)] } : plan, true);
       for (const item of res.notRestored ?? (res.skippedNote ? [res.skippedNote.replace(/^not restored: /, '')] : [])) leftOut.add(item);
       if (res.ok) return { ok: true, message: res.message, logTail: '', restoreHealthy: true };
       const a: Attempt = { ok: false, message: res.message, logTail: res.logTail ?? '', restoreHealthy: res.rolledBack };
@@ -1017,7 +1023,7 @@ export class StackUpdater {
     await this.backups.pruneRetention(stack);
   }
 
-  private async applyUpdate(stack: StackRecord, serviceName: string, newTag: string, digest?: string, plan?: { recipe: Recipe; notice: string | null; secrets: string[] }): Promise<UpdateExecutionResult> {
+  private async applyUpdate(stack: StackRecord, serviceName: string, newTag: string, digest?: string, plan?: { recipe: Recipe; notice: string | null; secrets: string[] }, byItself = false): Promise<UpdateExecutionResult> {
     const composePath = resolveStackComposePath(this.stacksDir, stack.name, stack.composeFile, stack.composeOverride);
     if (!composePath) {
       return { ok: false, rolledBack: false, untouched: true, backupId: null, message: `Compose file not found for stack "${stack.name}"` };
@@ -1222,6 +1228,8 @@ export class StackUpdater {
         if (stopped.length) this.db.setBackupStops(stack.name, stopped.map((c) => c.name)); // before the first stop
         for (const c of stopped) await this.docker.containerLifecycle(c.name, 'stop');
         backupId = (await this.backups.createBackup(stack, currentTag))?.id ?? null;
+        // 0.3.1: nobody watches this one, so without a way back it does not start.
+        if (!backupId && byItself && isProtected(stack)) throw new Error(`${stack.name} is protected and no backup of it was made, so Quietus does not update it by itself`);
       } catch (err) {
         restoreComposeEdit(edit);
         const tagBack = await this.pointTagBack(tagBefore, serviceName);

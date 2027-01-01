@@ -2,6 +2,8 @@ import { lazy, type ReactNode, Suspense, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Layers, ShieldCheck, Sparkles } from 'lucide-react';
 import { configuredChannels } from '@shared/alert-channels';
 import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, StackRecord, UpdateTier, WorkLogEntry } from '@shared/types';
+import { UpdateMarkBadge } from '@/components/UpdateMarkBadge';
+import { bySize } from '@/lib/update-mark';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -477,14 +479,20 @@ export function OverviewView(props: {
             ) : (
               <div className="space-y-2">
                 {pendingStacks.map((s) => (
-                  <div key={s.name} className="flex items-center justify-between rounded-md border border-border p-3 text-xs">
-                    <div>
+                  <div key={s.name} className="rounded-md border border-border p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="font-medium">{s.name}</div>
-                      <div className="text-muted-foreground">
-                        {s.pendingUpdate?.currentTag} → {s.pendingUpdate?.newTag} ({s.pendingUpdate?.semverDiff})
-                      </div>
+                      <Badge>{s.tier}</Badge>
                     </div>
-                    <Badge>{s.tier}</Badge>
+                    {bySize(s).map((p) => (
+                      <div key={p.serviceName} className="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+                        <UpdateMarkBadge update={p} />
+                        <span className="break-all">
+                          {p.serviceName === s.name ? '' : `${p.serviceName}: `}
+                          {p.newTag === p.currentTag ? `new build of ${p.newTag}` : `${p.currentTag} → ${p.newTag}`}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>

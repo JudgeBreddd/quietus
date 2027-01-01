@@ -512,7 +512,7 @@ export function createApp(deps: AppDeps) {
       const pendingUpdates = (s.pendingUpdates ?? []).map((p) => {
         const held = databaseHold(s, p);
         const wait = moveScheduler?.wait(s, p);
-        return { ...p, ...(updater.recipeCosts(s.name, p.serviceName) ? { recipeCosts: true } : {}), ...(held ? { databaseHold: held } : {}), ...(wait ? { wait } : {}), ...(moveScheduler && !moveScheduler.off() && wantsMove(s, p) ? { move: true } : {}) };
+        return { ...p, ...(updater.recipeCosts(s.name, p.serviceName) ? { recipeCosts: true } : {}), ...(held ? { databaseHold: held } : {}), ...(wait ? { wait } : {}), ...(moveScheduler ? { mark: moveScheduler.mark(s, p, updater.recipeWaits(s, p.serviceName)) } : {}), ...(moveScheduler && !moveScheduler.off() && wantsMove(s, p) ? { move: true } : {}) };
       });
       return {
         ...s,

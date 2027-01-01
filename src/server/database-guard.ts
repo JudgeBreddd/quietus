@@ -8,6 +8,11 @@ function pgMajor(tag: string): string | null {
   return /(?:^|[^a-z0-9])pg(\d+)/i.exec(tag)?.[1] ?? null;
 }
 
+/** `9`, `v2`, `9-alpine`, `3.19`: the tag names its major, so a new image under the same tag stays within it. `latest` and a commit hash do not. */
+export function namesMajor(tag: string): boolean {
+  return /^v?\d+(?![a-z0-9])/i.test(tag);
+}
+
 /**
  * U04: may this update move a database server to a new major version? A new major cannot read the old one's files, so
  * nothing automatic installs it, on any tier. `major`: the tags prove it. `unproven`: they do not rule it out (`latest`,

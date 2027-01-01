@@ -4,13 +4,14 @@
  * found is kept, and a search that found nothing waits with its reason.
  */
 import { manualMoveFor } from '../../shared/manual-move.js';
-import type { PendingUpdate, ProviderEntry, QuietusSettings, StackRecord, UpdateWait } from '../../shared/types.js';
+import type { PendingUpdate, ProviderEntry, QuietusSettings, StackRecord, UpdateMark, UpdateWait } from '../../shared/types.js';
 import { type MoveFacts, isLongWait, moveAgainAt, waitOf } from '../../shared/waits.js';
-import { postgresMove } from '../database-guard.js';
+import { installsByItself } from '../by-itself.js';
+import { databaseHold, postgresMove } from '../database-guard.js';
 import { isProtected } from '../guard.js';
 import { OperationConflictError } from '../locks.js';
 import { parseImageRef } from '../registry.js';
-import { decideUpdateAction, isWithinUpdateWindow } from '../watchers.js';
+import { briefedAsMove, decideUpdateAction, isWithinUpdateWindow, stepSize } from '../watchers.js';
 import type { MoveManager } from './manager.js';
 import type { MoveRow, MoveStore } from './store.js';
 
@@ -19,7 +20,7 @@ const HELPER = 'postgres:18-alpine';
 
 export function wantsMove(stack: StackRecord, p: PendingUpdate): boolean {
   if (postgresMove(stack, p) || manualMoveFor(stack, p.serviceName, p.newTag)) return true;
-  return (stack.briefings ?? []).some((b) => b.serviceName === p.serviceName && b.newTag === p.newTag && b.verdict === 'move');
+  return briefedAsMove(stack, p);
 }
 
 export interface MoveSchedulerDeps {
@@ -84,7 +85,12 @@ export class MoveScheduler {
   }
 
   private mayByItself(s: StackRecord, at: Date): boolean {
-    return s.tier === 'auto-all' && !s.hold && !s.operatorStopped && !this.guarded(s) && isWithinUpdateWindow(s.tags, at).allowed;
+    return this.movesByItself(s) && isWithinUpdateWindow(s.tags, at).allowed;
+  }
+
+  /** mayByItself, the window apart. */
+  private movesByItself(s: StackRecord): boolean {
+    return s.tier === 'auto-all' && !s.hold && !s.operatorStopped && !this.guarded(s);
   }
 
   private guarded(s: StackRecord): string | null {
@@ -96,13 +102,28 @@ export class MoveScheduler {
     return row && { state: row.state, note: row.note, createdAt: row.createdAt, by: row.by, found: row.move.steps.length > 0, undone };
   }
 
-  /** Why this update waits, for the page; null when it runs at the next check. */
-  wait(s: StackRecord, p: PendingUpdate, now = new Date()): UpdateWait | null {
+  /** Why this update waits, for the page; null when it runs at the next check. `open`: as if its window were open. */
+  wait(s: StackRecord, p: PendingUpdate, now = new Date(), open = false): UpdateWait | null {
     const win = isWithinUpdateWindow(s.tags, now);
     return waitOf(s, p, {
       now: now.getTime(), watchOnly: this.deps.settings().watchOnly, isMove: wantsMove(s, p), movesOff: this.off(), moving: this.busy.has(s.name), move: this.facts(s, p),
-      decision: decideUpdateAction(s, { ...p, image: '' }), closedWindow: win.allowed ? null : (win.windowTag?.replace(/^window:/i, '') ?? null), backupNot: this.guarded(s), link: this.deps.link(s, p),
+      decision: decideUpdateAction(s, { ...p, image: '' }), closedWindow: open || win.allowed ? null : (win.windowTag?.replace(/^window:/i, '') ?? null), backupNot: this.guarded(s), link: this.deps.link(s, p),
     });
+  }
+
+  /**
+   * 0.3.1: the label in the lists. By itself only when the code that installs (or moves) says so and nothing else holds it;
+   * a download or a move that Quietus tries again on its own counts. `recipeWaits`: its recipe waits for a click.
+   */
+  mark(s: StackRecord, p: PendingUpdate, recipeWaits: boolean, now = new Date()): UpdateMark {
+    const move = wantsMove(s, p);
+    const wait = this.wait(s, p, now, true);
+    const at = Math.max(now.getTime(), wait?.next ? Date.parse(wait.next) : 0);
+    const rule = move ? this.movesByItself(s) && !this.off() : installsByItself(s, p, at) && !recipeWaits;
+    const byItself = rule && !this.deps.settings().watchOnly && (!wait || !!wait.next);
+    const window = isWithinUpdateWindow(s.tags, now).windowTag?.replace(/^window:/i, '');
+    const major = move || stepSize(s, p) === 'major' || databaseHold(s, p) === 'major';
+    return { kind: major ? 'major' : byItself ? 'itself' : 'choice', byItself, ...(window ? { window } : {}) };
   }
 
   /** One message for each wait that only the owner can end and that has lasted too long. */
