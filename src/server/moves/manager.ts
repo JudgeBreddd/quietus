@@ -56,11 +56,14 @@ export class MoveManager {
   }
 
   private async look(name: string): Promise<LiveStack> {
-    const at = this.locate(this.stack(name));
+    const stack = this.stack(name);
+    const at = this.locate(stack);
     const out = await this.deps.run(['compose', ...at.composeArgs, 'ps', '-a', '--format', 'json'], 60_000);
     // One object per line, or one list, by Compose version.
     const list = out.trim().startsWith('[') ? (JSON.parse(out) as { Service: string; Name: string; State: string }[]) : out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { Service: string; Name: string; State: string });
-    return { ...at, containers: Object.fromEntries(list.map((c) => [c.Service, c.Name])), running: list.filter((c) => c.State === 'running' || c.State === 'restarting').map((c) => c.Name) };
+    const running = list.filter((c) => c.State === 'running' || c.State === 'restarting').map((c) => c.Name);
+    const asleep = stack.containers.filter((c) => c.health === 'sleeping' && !running.includes(c.name)).map((c) => c.name);
+    return { ...at, containers: Object.fromEntries(list.map((c) => [c.Service, c.Name])), running, asleep };
   }
 
   /** Why someone else's use of the data holds this move, or null. */

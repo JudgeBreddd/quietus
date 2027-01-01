@@ -20,7 +20,7 @@ The stack's page says why an update waits and what ends the wait. A wait that on
 1. **On a copy.** Quietus copies the data and builds the new version from it, with no ports and no internet access. The app keeps running meanwhile.
 2. **The comparison.** Quietus reads every table before and after. For a Postgres major: the rows, a checksum of the contents, the counters, and the number of indexes, constraints, views, functions and triggers. If anything is missing or different, the move does not happen.
 3. **For real.** The app stops, and the same steps run on the data as it is then. An undo copy is made, the compose file is changed, and the database is compared once more before the app starts.
-4. **A day later** Quietus checks the app again. After 30 good days it deletes the undo copy.
+4. **A day later** Quietus checks the app again, or once it is awake if it sleeps. After 30 good days it deletes the undo copy.
 
 The app is offline during step 3: minutes for a small database, longer for a large one. Each disk involved needs about three times the size of the data free, or the move does not start.
 
