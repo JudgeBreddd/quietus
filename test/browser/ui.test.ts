@@ -3458,8 +3458,11 @@ for (const w of WIDTHS) {
         await page.getByLabel('Config file to import').setInputFiles(file);
         const dlg = page.getByRole('dialog', { name: /Import preview/ });
         await dlg.waitFor({ timeout: 6000 });
+        // The server's answer arrives after the dialog opens; "no Apply button" means nothing before it.
+        const problem = dlg.getByRole('alert');
+        await problem.waitFor({ timeout: 6000 });
+        assert.match(await problem.innerText(), /cannot be imported|not a valid/i);
         assert.equal(await dlg.getByRole('button', { name: 'Apply import' }).count(), 0);
-        assert.match(await dlg.innerText(), /cannot be imported|not a valid/i);
       } finally {
         await context.close();
       }
