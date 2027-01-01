@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import type { QuietusDB } from './db.js';
 import type { ContainerRecord } from '../shared/types.js';
 import { isFailedUpdate } from '../shared/failed-update.js';
-import { databaseHold } from './database-guard.js';
+import { databaseHold, namesMajor } from './database-guard.js';
 
 /** Tags that move. A tag with no digit (`alpine`) and a bare major (`15`, `15-alpine`) float too (isFloatingTag). */
 export const DEFAULT_FLOATING_TAGS: readonly string[] = ['latest', 'stable', 'main', 'master', 'nightly', 'edge', 'release', 'lts'];
@@ -426,11 +426,11 @@ export function recordFloatingChecks(db: QuietusDB, checks: FloatingCheck[], see
       if (p?.digest !== c.remoteDigest) {
         db.updateStack(c.stackName, { pendingUpdate: { serviceName: c.serviceName, containerName: c.containerName, currentTag: c.tag, newTag: c.tag, semverDiff: 'unknown', watcher: 'registry', detectedAt: new Date().toISOString(), digest: c.remoteDigest } });
       }
-      // R13 / review r1: auto-minor sends an unclassified update (a new image of a floating tag) to the agent, as the
-      // WUD sync and the webhook do (decideUpdateAction; not imported: watchers.ts imports this file), and auto-all a
+      // R13 / review r1: auto-minor sends an unclassified update (a new image of a floating tag that does not name its
+      // major, 0.3.1) to the agent, as the WUD sync and the webhook do (decideUpdateAction; not imported: watchers.ts imports this file), and auto-all a
       // database whose tag does not say its major (U04). Agent-only sends every
       // update (0.2.2); the agent's update takes this row's digest. The pending update stays too, for the owner's click.
-      if (!stack.hold && !stack.operatorStopped && (stack.tier === 'agent-only' || stack.tier === 'auto-minor' || (stack.tier === 'auto-all' && databaseHold(stack, ev))) && !isFailedUpdate(stack, { serviceName: c.serviceName, tag: c.tag, digest: c.remoteDigest })) {
+      if (!stack.hold && !stack.operatorStopped && (stack.tier === 'agent-only' || (stack.tier === 'auto-minor' && !namesMajor(c.tag)) || (stack.tier === 'auto-all' && databaseHold(stack, ev))) && !isFailedUpdate(stack, { serviceName: c.serviceName, tag: c.tag, digest: c.remoteDigest })) {
         db.queueAgentUpdate(c.stackName, c.serviceName, ev);
       }
     } else if (mine && (c.state === 'floating-current' || c.state === 'pinned' || c.state === 'unpinnable')) {

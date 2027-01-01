@@ -437,10 +437,16 @@ describe('row 4: the updater replays a fresh recipe and holds a stale one', () =
     // C02: the scheduler skips a protected stack before the recipe gate (guardStack auto-update/scheduler, refused and
     // logged once when the update arrived), so nothing runs and the recipe adds no note of its own.
     const p = setup(t, { recipe: proven({ costs: ['resets the admin password'] }), policy: 'warn', tags: ['blue-green', 'window:02-05', 'protected'] });
+    p.db.updateStack('s1', { tier: 'auto-all' });
     assert.equal(await p.updater.runDueWindowedUpdates(undefined, p.window), 0);
     assert.equal(p.ups(), 0, 'protected');
     assert.ok(p.db.getStack('s1')?.pendingUpdate, 'protected: the update stays pending');
     assert.equal(p.proofs(), 0, 'protected: live was not even read');
+    // 0.3.1: on auto-minor a small update gets past that guard; a recipe with a cost still waits for the owner, also under warn.
+    const m = setup(t, { recipe: proven({ costs: ['resets the admin password'] }), policy: 'warn', tags: ['window:02-05', 'protected'] });
+    await m.updater.runDueWindowedUpdates(undefined, m.window);
+    assert.equal(m.ups(), 0, 'protected on auto-minor');
+    assert.ok(notes(m.db).some((n) => /waits for an owner click \(protected stack, costs: resets the admin password\)/.test(n)), notes(m.db).join('\n'));
   });
 
   it('no recipe for the stack: the update runs as before and live is never read', async (t) => {

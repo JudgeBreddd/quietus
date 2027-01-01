@@ -91,7 +91,10 @@ export function waitOf(s: StackRecord, p: PendingUpdate, f: WaitFacts): UpdateWa
   }
   if (p.recipeHold) return wait(holdSentence(p.recipeHold.reason, p.recipeHold.wayOut), 'What the line above says.', true);
   if (p.heldReason) return wait(p.heldReason, 'The next check reads the version again.');
-  if (isProtected) return wait('The app is protected: Quietus updates it only when you say so.', 'You press Update now and type its name.', true);
+  if (isProtected && (s.tier !== 'auto-minor' || f.decision !== 'auto-update')) {
+    const why = s.tier !== 'auto-minor' ? 'The app is protected: Quietus updates it only when you say so.' : p.semverDiff === 'unknown' ? 'Nothing says how big the step is, and the app is protected.' : 'It is a big step, and the app is protected.';
+    return wait(why, 'You press Update now and type its name.', true);
+  }
   if (f.decision === 'queue-agent') return wait(p.newTag === p.currentTag ? `A new build of ${p.newTag} is out, and that name does not say what changed.` : p.semverDiff === 'unknown' ? 'The version name does not say how big the step is.' : s.tier === 'agent-only' ? 'An agent does the updates of this app.' : 'It is a big step for this update level.', 'The agent finishes its job, or you press Update now.', true);
   if (f.watchOnly) return wait('Quietus only watches.', 'You switch acting on in Settings.');
   if (f.closedWindow) return wait(`It runs in its update window (${f.closedWindow}).`, 'The window opens.');

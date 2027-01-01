@@ -1,5 +1,5 @@
 import type { ContainerRecord, DetectedWatcher, PendingUpdate, StackRecord, UpdateSource, WatcherKind } from '../shared/types.js';
-import { databaseHold, postgresMove } from './database-guard.js';
+import { databaseHold, namesMajor, postgresMove } from './database-guard.js';
 import { DEFAULT_FLOATING_TAGS, isFloatingTag } from './registry.js';
 
 export function detectInstalledWatchers(containers: ContainerRecord[]): DetectedWatcher[] {
@@ -179,13 +179,21 @@ export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEven
       if (postgresMove(stack, ev)) return 'move';
       // U04: a database's new major never installs by itself, not even on auto-all.
       return databaseHold(stack, ev) ? 'queue-agent' : 'auto-update';
-    case 'auto-minor':
+    case 'auto-minor': {
       if (databaseHold(stack, ev)) return 'queue-agent';
+      if (ev.currentTag === ev.newTag) {
+        // 0.3.1: a sender that leaves out the old version makes a major look like a rebuild: the version that runs decides.
+        const runs = stack.containers.find((c) => c.name === ev.containerName)?.currentTag;
+        if (runs && classifySemverDiff(runs, ev.newTag) === 'major') return 'queue-agent';
+        // 0.3.1: a new build of the same numbered tag (`9` -> `9`) is small: the number names the major.
+        if (namesMajor(ev.newTag)) return 'auto-update';
+      }
       // R13: only a proven patch, minor step or rebuild runs by itself. A new image of a floating tag (C03) or any tag
       // pair without versions (`2024.1` -> `latest-ls123`) is unclassified: it may be a major release, so it goes to
       // the agent queue like one.
       if (ev.semverDiff === 'major' || ev.semverDiff === 'unknown') return 'queue-agent';
       return 'auto-update';
+    }
   }
 }
 

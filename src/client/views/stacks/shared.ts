@@ -34,7 +34,7 @@ export const COMMON_TAGS = ['blue-green', 'protected', 'shadow-dry-run', 'window
 export const TIER_FEEDBACK: Record<UpdateTier, string> = {
   unassigned: 'Moved to Unassigned: Quietus will watch health only and never touch this stack.',
   'auto-all': 'Saved as auto-all: Quietus will automatically update any new version (patch, minor, or major). A new major version of a database is moved on a copy first.',
-  'auto-minor': 'Saved as auto-minor: Quietus will auto-update patches/minors (with backup + rollback) and queue an agent for majors and for updates it cannot classify (floating tags, tags without a version).',
+  'auto-minor': 'Saved as auto-minor: Quietus will auto-update patches/minors (with backup + rollback) and queue an agent for majors and for updates it cannot classify (a tag such as latest, which names no version). A protected stack gets the small ones too; the rest wait for you.',
   'agent-only': 'Saved as agent-only: Every update will be handled by a sandboxed agent with release notes and backup.',
   pinned: 'Saved as pinned: Quietus will ignore update alerts for this stack.',
 };
