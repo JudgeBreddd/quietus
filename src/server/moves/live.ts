@@ -27,6 +27,8 @@ export interface LiveStack {
   containers: Record<string, string>;
   /** The containers that run now. */
   running: string[];
+  /** The containers Sablier put to sleep. */
+  asleep: string[];
 }
 
 export interface LiveDeps {
@@ -267,7 +269,8 @@ export class LiveMoves {
 
   private async checkOne(row: MoveRow): Promise<void> {
     const live = await this.deps.look(row.stack);
-    if (!live.running.length) return; // asleep or stopped by its owner: looked at once it runs. A crashing app counts as running.
+    // Asleep, also when only a part of it is, or stopped by its owner: looked at once it runs. A crashing app counts as running.
+    if (!live.running.length || live.asleep.length) return;
     const bad = (await this.healthy(live).catch((e: unknown) => why(e))) ?? (await this.restarted(live, row).catch((e: unknown) => why(e))) ?? (await this.emptied(live, row).catch((e: unknown) => `the database does not answer: ${why(e)}`));
     if (bad) {
       const r = this.deps.store.save({ ...row, state: 'check-failed', note: bad });

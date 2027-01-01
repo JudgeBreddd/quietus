@@ -31,7 +31,7 @@ function setup() {
   writeFileSync(p('data/db/PG_VERSION'), '15');
   writeFileSync(p('data/files/a.jpg'), 'photo');
   writeFileSync(p('stage/db/PG_VERSION'), '18');
-  const s = { now: T0, calls: [] as string[][], logs: [] as string[], fault: null as Fault | null, down: [] as string[], outside: null as string | null, mentioned: null as string | null, mounts: '', restarts: 0, free: '99999999', empty: '', inPlace: SNAP, stageFails: false, asleep: false, helpers: '' };
+  const s = { now: T0, calls: [] as string[][], logs: [] as string[], fault: null as Fault | null, down: [] as string[], outside: null as string | null, mentioned: null as string | null, mounts: '', restarts: 0, free: '99999999', empty: '', inPlace: SNAP, stageFails: false, asleep: false, dbAsleep: false, helpers: '' };
   const run = async (args: string[]): Promise<string> => {
     s.calls.push(args);
     const all = args.join(' ');
@@ -61,7 +61,7 @@ function setup() {
   const stage: PassedStage = { stop: async () => [{ service: 'db', user: 'shop', snapshot: SNAP }], folders: [{ ...folder, stage: p('stage/db') }], kept: [p('data/files')], composeText: NEW, envLines: ['NEWPW=x'] };
   const deps = {
     run, image: async () => 'quietus', owner: 'o', store, rehearsalDir: () => p('reh'), settleMaxS: () => 1,
-    look: async () => ({ stackDir: p('shop'), composeFile: compose, composeArgs: ['-p', 'shop', '-f', compose], containers: { db: 'shop-db', app: 'shop-app' }, running: s.asleep ? [] : ['shop-db', 'shop-app'] }),
+    look: async () => ({ stackDir: p('shop'), composeFile: compose, composeArgs: ['-p', 'shop', '-f', compose], containers: { db: 'shop-db', app: 'shop-app' }, running: s.asleep ? [] : s.dbAsleep ? ['shop-app'] : ['shop-db', 'shop-app'], asleep: s.dbAsleep ? ['shop-db'] : [] }),
     // `down` counts for the new version only: the old one comes back unless a test says 'old'.
     settle: async (_n: string[], services: string[]) => services.map((service) => ({ service, settled: !(s.down.includes(service) && (readFileSync(compose, 'utf8') === NEW || s.down.includes('old'))) })),
     tryOn: async (_r: MoveRow, h: { fault?: (f: Fault) => void; passed?: (g: PassedStage) => Promise<void> }) => {
@@ -286,6 +286,18 @@ describe('an app that sleeps', () => {
     await t.live.nextDay();
     assert.equal(t.store.get('abcdef012345')?.state, 'reopened');
     t.s.asleep = false;
+    await t.live.nextDay();
+    assert.equal(t.store.get('abcdef012345')?.state, 'checked');
+  });
+
+  it('the next-day check also waits while only its database sleeps and another container of the app runs', async () => {
+    const t = setup();
+    assert.ok('row' in (await t.live.apply(t.row())));
+    t.s.now += CHECK_AFTER_H * HOUR;
+    t.s.dbAsleep = true;
+    await t.live.nextDay();
+    assert.equal(t.store.get('abcdef012345')?.state, 'reopened');
+    t.s.dbAsleep = false;
     await t.live.nextDay();
     assert.equal(t.store.get('abcdef012345')?.state, 'checked');
   });

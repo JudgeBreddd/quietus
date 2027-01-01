@@ -25,3 +25,19 @@ it('finds the script that opens the database file, the one that asks its contain
   assert.ok(!JSON.stringify(r).includes('hunter2'));
   assert.deepEqual(r.unread, [path.join(d, 'nowhere')]);
 });
+
+it('a read-only view of the whole disk is not a reader of the app; a writable one, or one of the app\'s own folder, is', async () => {
+  const c = (name: string, source: string, readOnly = false) => makeContainer({ name, mounts: [{ type: 'bind', source, destination: '/x', ...(readOnly ? { readOnly } : {}) }] });
+  const stacks = [
+    makeStack({ name: 'todo', containers: [c('todo', '/data/todo/db')] }),
+    makeStack({ name: 'web', containers: [c('web', '/data/web')] }),
+    makeStack({
+      name: 'mon',
+      containers: [c('monitor', '/', true), c('dashboard', '/data', true), c('cleaner', '/data'), c('exporter', '/data/todo', true), c('viewer', '/data/todo/db', true), c('tail', '/data/todo/db/log', true)],
+    }),
+  ];
+  const look = async (stack: string, folder: string) => (await outsideLook({ stack, folders: [folder], files: [], containers: [], stacks, scanDirs: [], ownDir: '' })).hits.map((h) => h.where.split(' ')[1]);
+  assert.deepEqual(await look('todo', '/data/todo/db'), ['cleaner', 'exporter', 'viewer', 'tail']);
+  // The undo copy, asked for with no stack left out: only what could write to it.
+  assert.deepEqual(await look('', '/data/.quietus-undo-1'), ['cleaner']);
+});
