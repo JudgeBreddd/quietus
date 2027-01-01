@@ -162,6 +162,18 @@ export function isWithinUpdateWindow(tags: string[], now = new Date()): { allowe
   return { allowed: false, windowTag: parsedTags[0] ?? null };
 }
 
+/** How big the step is. 0.3.1: a sender that leaves out the old version makes a major look like a rebuild: the version that runs decides. */
+export function stepSize(stack: Pick<StackRecord, 'containers'>, ev: Pick<PendingUpdate, 'containerName' | 'currentTag' | 'newTag' | 'semverDiff'>): PendingUpdate['semverDiff'] {
+  const runs = ev.currentTag === ev.newTag ? stack.containers.find((c) => c.name === ev.containerName)?.currentTag : undefined;
+  return runs && classifySemverDiff(runs, ev.newTag) === 'major' ? 'major' : ev.semverDiff;
+}
+
+/** An agent read up on this update and said that something has to be moved first. */
+export function briefedAsMove(stack: Pick<StackRecord, 'briefings' | 'containers'>, ev: Pick<PendingUpdate, 'containerName' | 'newTag' | 'digest'> & { serviceName?: string }): boolean {
+  const service = ev.serviceName ?? stack.containers.find((c) => c.name === ev.containerName)?.serviceName;
+  return (stack.briefings ?? []).some((b) => b.serviceName === service && b.newTag === ev.newTag && b.verdict === 'move' && (!b.digest || !ev.digest || b.digest === ev.digest));
+}
+
 export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEvent): UpdateActionDecision {
   // R05: a stack held after a failed rollback is only reported until an operator clears the hold.
   if (stack.hold) return 'notify-only';
@@ -176,22 +188,19 @@ export function decideUpdateAction(stack: StackRecord, ev: NormalizedWatcherEven
       return 'queue-agent';
     case 'auto-all':
       // 0.3.0: Quietus moves a Postgres to its new major itself, in the update window (moves/scheduler.ts).
-      if (postgresMove(stack, ev)) return 'move';
+      if (postgresMove(stack, ev) || briefedAsMove(stack, ev)) return 'move';
       // U04: a database's new major never installs by itself, not even on auto-all.
       return databaseHold(stack, ev) ? 'queue-agent' : 'auto-update';
     case 'auto-minor': {
-      if (databaseHold(stack, ev)) return 'queue-agent';
-      if (ev.currentTag === ev.newTag) {
-        // 0.3.1: a sender that leaves out the old version makes a major look like a rebuild: the version that runs decides.
-        const runs = stack.containers.find((c) => c.name === ev.containerName)?.currentTag;
-        if (runs && classifySemverDiff(runs, ev.newTag) === 'major') return 'queue-agent';
-        // 0.3.1: a new build of the same numbered tag (`9` -> `9`) is small: the number names the major.
-        if (namesMajor(ev.newTag)) return 'auto-update';
-      }
+      // 0.3.1: the page says such an update waits, so a small one waits too.
+      if (databaseHold(stack, ev) || briefedAsMove(stack, ev)) return 'queue-agent';
+      if (stepSize(stack, ev) === 'major') return 'queue-agent';
+      // 0.3.1: a new build of the same numbered tag (`9` -> `9`) is small: the number names the major.
+      if (ev.currentTag === ev.newTag && namesMajor(ev.newTag)) return 'auto-update';
       // R13: only a proven patch, minor step or rebuild runs by itself. A new image of a floating tag (C03) or any tag
       // pair without versions (`2024.1` -> `latest-ls123`) is unclassified: it may be a major release, so it goes to
       // the agent queue like one.
-      if (ev.semverDiff === 'major' || ev.semverDiff === 'unknown') return 'queue-agent';
+      if (ev.semverDiff === 'unknown') return 'queue-agent';
       return 'auto-update';
     }
   }

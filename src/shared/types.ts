@@ -212,8 +212,18 @@ export interface PendingUpdate {
   databaseHold?: 'major' | 'unproven';
   /** 0.3.0: set on read for the UI (never stored): why this update waits; absent when it runs at the next check (waits.ts). */
   wait?: UpdateWait;
+  /** 0.3.1: set on read: how big it is, and whether Quietus installs it by itself. The label in the lists. */
+  mark?: UpdateMark;
   /** 0.3.0, for the page: its data has to be moved, and Quietus can do that here. */
   move?: boolean;
+}
+
+export interface UpdateMark {
+  /** `choice`: small or of unknown size, and Quietus does not install it by itself. */
+  kind: 'major' | 'itself' | 'choice';
+  byItself: boolean;
+  /** The app's update window (`02-05`), when it has one. */
+  window?: string;
 }
 
 /** 0.3.0: a wait is a note: the reason, what ends it, since when, and where to read about the update. */
@@ -261,7 +271,7 @@ export interface SkippedUpdate {
   ended?: { at: string; by: 'owner' | 'newer-version' };
 }
 
-/** 0.2.2: what an agent said about an update after reading its release notes and bug reports. Advice: it holds nothing back. */
+/** 0.2.2: what an agent said about an update after reading its release notes and bug reports. Advice: only `move` holds an automatic update back (0.3.1). */
 export interface Briefing {
   serviceName: string;
   currentTag: string;

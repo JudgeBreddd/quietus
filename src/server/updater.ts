@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { activeSkip, withoutApplied } from './skips.js';
 import { manualMoveFor, manualMoveLine, moveCovers } from '../shared/manual-move.js';
-import { DOWNLOAD_RETRY_HOURS, findFailedUpdate, heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isFailedUpdate, isPassingDownloadError, type UpdateTarget } from '../shared/failed-update.js';
+import { DOWNLOAD_RETRY_HOURS, findFailedUpdate, heldMessage, INTERRUPTED, INTERRUPTED_REPORTED, isPassingDownloadError, type UpdateTarget } from '../shared/failed-update.js';
 import { type Attempt, DEFAULT_LADDER_STOP_PATTERNS, runLadder } from './apply.js';
 import { compareData, type DataCheck } from './data-check.js';
-import { guardStack, isProtected } from './guard.js';
+import { isProtected } from './guard.js';
+import { installsByItself } from './by-itself.js';
 import { holdSentence } from '../shared/recipe-hold.js';
 import type { ContainerRecord, FailedUpdate, PendingUpdate, RecipeWayOut, StackRecord } from '../shared/types.js';
 import { type BackupManager, detectBackupDriver, pinRestartPolicy } from './backups.js';
@@ -25,7 +26,7 @@ import { bare, type CostlyRecipePolicy, liveUnsupported, namedServices, type Rec
 import { redact } from './rehearsal/runner.js';
 import { AWAKE_SESSION, isUp, requestSession, sablierGroups, UPDATE_SESSION, usesSablier } from './sablier.js';
 import { runShadowDryRun, type ShadowDryRunResult } from './shadow.js';
-import { decideUpdateAction, isWithinUpdateWindow } from './watchers.js';
+import { isWithinUpdateWindow } from './watchers.js';
 import { NO_NETWORK } from './why.js';
 
 export interface UpdateExecutionResult {
@@ -224,8 +225,7 @@ export class StackUpdater {
     live: { oldDigest: string | null; composeHash: string } | null,
     clicked: boolean,
   ): { hold: string; wayOut: RecipeWayOut[] } | { notice: string | null } {
-    const policy = this.recipes?.policy() ?? 'wait';
-    const gate = replayGate(recipe, { policy, autoUpdate: { ok: !isProtected(stack) }, clicked });
+    const gate = this.recipeGate(stack, recipe, clicked);
     if (!gate.go) return { hold: `recipe ${gate.reason}`, wayOut: ['click', 'delete'] };
     if (!digest) {
       // P3-4: a click on a tag that is not the pending update, or a change outside Update.
@@ -269,6 +269,16 @@ export class StackUpdater {
   /** c04-ui round 2 P3: the recipe an update of `service` replays has a cost (the stacks list's label flag). */
   recipeCosts(stackName: string, service: string): boolean {
     return !!this.recipes?.store.forService(stackName, service)?.recipe?.costs.length;
+  }
+
+  /** 0.3.1: an update of `service` would stop at its recipe until the owner acts: it costs something (the gate replayChecks asks) or can't be read. */
+  recipeWaits(stack: StackRecord, service: string): boolean {
+    const found = this.recipes?.store.forService(stack.name, service);
+    return !!found && (!found.recipe || !this.recipeGate(stack, found.recipe, false).go);
+  }
+
+  private recipeGate(stack: StackRecord, recipe: Recipe, clicked: boolean): ReturnType<typeof replayGate> {
+    return replayGate(recipe, { policy: this.recipes?.policy() ?? 'wait', autoUpdate: { ok: !isProtected(stack) }, clicked });
   }
 
   async recipeBlocksOutsideUpdate(stack: StackRecord, service: string): Promise<string | null> {
@@ -645,22 +655,7 @@ export class StackUpdater {
         const stack = this.db.getStack(name);
         const pending = pendingFor(stack, serviceName);
         if (!stack || !pending) continue;
-        const decision = decideUpdateAction(stack, {
-          containerName: pending.containerName,
-          image: '',
-          currentTag: pending.currentTag,
-          newTag: pending.newTag,
-          semverDiff: pending.semverDiff,
-          watcher: pending.watcher,
-        });
-        if (decision !== 'auto-update') continue;
-        // C02: a protected stack's update waits for a human; refused (and logged) once when it arrived, skipped quietly here.
-        if (!guardStack(stack, 'auto-update', 'scheduler').ok) continue;
-        const win = isWithinUpdateWindow(stack.tags, now);
-        if (!win.allowed) continue;
-        // R02: a tag that already failed is never tried again automatically (a newer tag or a manual update is the retry),
-        // except a download that failed for a passing reason, once its wait is over.
-        if (isFailedUpdate(stack, { serviceName: pending.serviceName, tag: pending.newTag, digest: pending.digest })) continue;
+        if (!installsByItself(stack, pending, Date.now()) || !isWithinUpdateWindow(stack.tags, now).allowed) continue;
 
         let res: UpdateExecutionResult;
         try {

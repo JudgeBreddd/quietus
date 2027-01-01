@@ -377,7 +377,7 @@ export function SettingsView(props: {
               <div className="text-xs font-medium">Brief me before big updates</div>
               <p className="text-xs text-muted-foreground">
                 When a new major version waits, an AI agent reads its release notes and open bug reports and says go, wait or move, and why. At most three a day; each
-                uses some of your AI plan. It is advice and holds nothing back.
+                uses some of your AI plan. It is advice. It holds nothing back, except when it says that the app's data has to be moved first.
               </p>
             </div>
             <Switch aria-label="Brief me before big updates" checked={settings.briefBigUpdates === true} onCheckedChange={(checked) => void onSave({ briefBigUpdates: checked })} />

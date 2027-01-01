@@ -43,7 +43,7 @@ export function DocsView() {
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">
             <Badge variant="default">Small updates only <span className="ml-1 font-mono opacity-70">auto-minor</span></Badge>
             <p className="text-xs text-muted-foreground">
-              <strong className="text-foreground">Most everyday apps (recommended default):</strong> Quietus backs up and auto-updates safe bug-fix and minor releases (e.g. <code>2.1.0 → 2.2.0</code>), rolling back if health fails. When a big <strong>major</strong> version drops (<code>2.x → 3.0</code>), it queues a sandboxed AI agent to read release notes, back up, upgrade, and verify. Best for services like n8n, Vaultwarden, Traefik, Pi-hole, Tududi, Home Assistant, Audiobookshelf, Immich, Nextcloud.
+              <strong className="text-foreground">Most everyday apps (recommended default):</strong> Quietus backs up and auto-updates safe bug-fix and minor releases (e.g. <code>2.1.0 → 2.2.0</code>), rolling back if health fails. When a big <strong>major</strong> version drops (<code>2.x → 3.0</code>), it queues a sandboxed AI agent to read release notes, back up, upgrade, and verify. An app tagged <code>protected</code> gets the small updates too; a major one waits for you. Best for services like n8n, Vaultwarden, Traefik, Pi-hole, Tududi, Home Assistant, Audiobookshelf, Immich, Nextcloud.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2 rounded-md border border-border p-3">

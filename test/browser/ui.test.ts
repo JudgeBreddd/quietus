@@ -4,7 +4,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Browser, Page } from 'playwright-core';
 import { INTERRUPTED } from '../../src/shared/failed-update.js';
-import type { ContainerRecord } from '../../src/shared/types.js';
+import type { ContainerRecord, PendingUpdate, StackRecord } from '../../src/shared/types.js';
 import {
   ADMIN,
   launch,
@@ -2212,6 +2212,60 @@ for (const w of WIDTHS) {
         }
       } finally {
         await context.close();
+      }
+    });
+
+    it('0.3.1: the list says of each waiting update whether it is major, installs by itself or is your choice', async () => {
+      const own = await startServer();
+      const { page, context, errors } = await openPage(browser, own, w);
+      try {
+        own.db.updateSettings({ watchOnly: false });
+        const up = (name: string, currentTag: string, newTag: string, semverDiff: PendingUpdate['semverDiff'], serviceName = name): PendingUpdate =>
+          ({ serviceName, containerName: name, currentTag, newTag, semverDiff, watcher: 'wud', detectedAt: new Date().toISOString() });
+        const wants: Array<[string, Partial<StackRecord>, string]> = [
+          ['stack-04', { tier: 'auto-minor', tags: ['protected', 'window:02-05'], pendingUpdates: [up('stack-04', '1.36', '1.37', 'minor')] }, 'Installs by itself|1.37|In its window, 02-05'],
+          ['stack-06', { tier: 'auto-minor', tags: ['protected', 'window:02-05'], pendingUpdates: [up('stack-06', '1.36', '2.0', 'major')] }, 'Major|2.0'],
+          ['stack-08', { tier: 'auto-minor', pendingUpdates: [up('stack-08', 'latest', 'latest', 'unknown')] }, 'Your choice|New build of latest'],
+          ['stack-10', { tier: 'auto-minor', tags: ['protected'], pendingUpdates: [up('stack-10', '1.36', '1.36.1', 'patch'), up('stack-10', '4.1', '5.0', 'major', 'web'), up('stack-10', 'latest', 'latest', 'unknown', 'cache')] }, 'Major|5.0 +2 more'],
+          ['stack-12', { tier: 'auto-all', pendingUpdates: [up('stack-12', '1.36', '2.0', 'major')] }, 'Major|2.0|By itself at the next check'],
+          ['stack-14', { tier: 'unassigned', pendingUpdates: [up('stack-14', '1.36', '1.37', 'minor')] }, 'Your choice|1.37'],
+        ];
+        for (const [name, patch] of wants) own.db.updateStack(name, patch);
+        await page.goto(own.url);
+        await page.getByRole('button', { name: 'Stacks', exact: true }).waitFor();
+        await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; animation: none !important; }' });
+        await page.evaluate('globalThis.__name = (f) => f'); // the test runner's transpiler wraps named helpers in __name
+        for (const theme of ['sisyphus', 'daylight']) {
+          await page.getByRole('button', { name: 'Stacks', exact: true }).click();
+          await page.evaluate((t) => {
+            document.documentElement.setAttribute('data-theme', t);
+            document.documentElement.classList.toggle('dark', t !== 'daylight');
+          }, theme);
+          await openTools(page);
+          await page.getByRole('button', { name: /^updates \(/ }).click();
+          for (const [name, , want] of wants) {
+            const text = await page.getByRole('row').filter({ has: page.getByTitle(name, { exact: true }) }).getByTestId('update-mark').innerText();
+            assert.equal(text.replace(/\s*\n\s*/g, '|'), want, `${theme}: ${name}`);
+          }
+          assert.deepEqual(await page.evaluate(contrastFailures), [], theme);
+          assert.deepEqual(await wideElements(page), [], theme);
+          assert.equal(await sidewaysOverflow(page), 0, theme);
+          await page.getByTestId('update-mark').last().scrollIntoViewIfNeeded();
+          await shot(page, `update-marks-${theme}`, w);
+          await page.getByRole('button', { name: /^updates \(/ }).click();
+          await page.getByRole('button', { name: 'Overview', exact: true }).click();
+          await page.getByRole('button', { name: /^Pending Updates/ }).first().click();
+          const box = page.getByRole('dialog', { name: /Pending Updates/ });
+          await box.waitFor();
+          assert.equal(await box.getByText('Installs by itself', { exact: true }).count(), 2, 'every waiting update, not one per app');
+          await shot(page, `update-marks-home-${theme}`, w);
+          await page.keyboard.press('Escape');
+          await box.waitFor({ state: 'detached' });
+        }
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+        await own.close();
       }
     });
 

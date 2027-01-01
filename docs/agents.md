@@ -46,7 +46,7 @@ An update by the agent is the same one you get from **Update now**: backup, new 
 
 **Ask AI first**, under a waiting update's choices, has an agent read up on it: the release notes between your version and the new one, and the open bug reports. It answers "Go", "Wait", "Needs a move first" or "Not sure", and why. This takes a few minutes.
 
-- **It is advice.** It holds nothing back and starts nothing.
+- **It is advice.** It starts nothing, and it holds nothing back, with one exception: if it says the data has to be moved first, the update no longer installs by itself as it is.
 - **It can't touch the stack.** Its token opens nothing in Quietus. It gets a text with the notes, the reports, the stack's compose file and its runbook, secrets masked. That text goes to your model provider, for a `protected` stack too.
 - **From GitHub** Quietus asks for the project's releases and issues, without a login. It sends the project's name and the version, nothing about your server. For an image whose project it can't find, there are no notes, and the briefing says so.
 - **Brief me before big updates**, in Settings, does this by itself for new major versions, protected stacks included, at most three a day. It is off by default, because each briefing uses some of your AI plan.
