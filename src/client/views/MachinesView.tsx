@@ -10,6 +10,7 @@ import { api } from '@/lib/api';
 import type { Route } from '@/lib/route';
 import { MARKS } from '@/lib/update-mark';
 import { formatRelative } from '@/lib/utils';
+import { AddMachine, changeAddresses, ManageMachine } from '@/views/MachineForms';
 
 /** What this Quietus calls itself among the other machines. */
 const MAIN = 'Main';
@@ -172,7 +173,7 @@ function awayText(m: MachineView): string {
   return `Last seen ${formatRelative(m.lastSeenAt)}. Its apps go on by themselves, by the rules you gave them.`;
 }
 
-function MachineCard({ machine: m, look, onOpen }: { machine: MachineView | null; look: MachineLook; onOpen: () => void }) {
+function MachineCard({ machine: m, look, onOpen, onManage }: { machine: MachineView | null; look: MachineLook; onOpen: () => void; onManage: () => void }) {
   const name = m?.name ?? MAIN;
   const state = STATE[m?.state ?? 'connected'];
   const issues = look.apps.filter((a) => a.status === 'issue').length + look.escalated;
@@ -199,8 +200,9 @@ function MachineCard({ machine: m, look, onOpen }: { machine: MachineView | null
           {look.at && ` What you see is from ${formatRelative(look.at)}.`}
         </p>
       )}
-      <div className="mt-auto">
+      <div className="mt-auto flex gap-2">
         <Button size="sm" variant="outline" aria-label={`Open ${name}`} onClick={onOpen}>Open</Button>
+        {m && <Button size="sm" variant="ghost" aria-label={`Manage ${name}`} onClick={onManage}>Manage</Button>}
       </div>
     </Card>
   );
@@ -211,6 +213,7 @@ export function AllMachines({ news, onOpen }: { news: number; onOpen: (to: Parti
   const { fleet, error } = useFleet(news);
   const [search, setSearch] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [managed, setManaged] = useState<MachineView | null>(null);
   const all: Array<{ machine: MachineView | null; look: MachineLook }> = fleet ? [{ machine: null, look: fleet.main }, ...fleet.machines.map((m) => ({ machine: m, look: m.look }))] : [];
   const rows: Row[] = all.flatMap(({ machine, look }) => look.apps.map((app) => ({ app, machine, since: machine && machine.state !== 'connected' ? look.at : null })));
   const want = search.trim().toLowerCase();
@@ -219,14 +222,21 @@ export function AllMachines({ news, onOpen }: { news: number; onOpen: (to: Parti
     .sort((a, b) => Number(b.app.status === 'issue') - Number(a.app.status === 'issue') || a.app.name.localeCompare(b.app.name) || (a.machine?.name ?? '').localeCompare(b.machine?.name ?? ''));
   return (
     <div className="space-y-5">
-      <div>
+      {managed && <ManageMachine key={managed.id} machine={managed} onClose={() => setManaged(null)} />}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
         <h1 className="text-2xl font-semibold tracking-tight">All machines</h1>
         <p className="text-sm text-muted-foreground">{fleet ? `${plural(rows.length, 'app')} on ${plural(all.length, 'machine')}.` : 'Asking every machine…'}</p>
+        </div>
+        <div className="flex gap-2">
+          {fleet && fleet.machines.length > 0 && <Button size="sm" variant="outline" onClick={() => void changeAddresses()}>Addresses</Button>}
+          <AddMachine />
+        </div>
       </div>
       {error && <p role="alert" className="text-sm text-danger">The list could not be loaded: {error}</p>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {all.map(({ machine, look }) => (
-          <MachineCard key={machine?.id ?? 'main'} machine={machine} look={look} onOpen={() => onOpen({ machine: machine?.id ?? null, view: 'overview' })} />
+          <MachineCard key={machine?.id ?? 'main'} machine={machine} look={look} onOpen={() => onOpen({ machine: machine?.id ?? null, view: 'overview' })} onManage={() => setManaged(machine)} />
         ))}
       </div>
       {fleet && (

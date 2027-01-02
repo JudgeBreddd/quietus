@@ -25,15 +25,17 @@ export interface Need {
   act: NeedAct;
 }
 
-export function needsYou(d: { stacks: StackRecord[]; queue: QueueItem[]; metrics: Pick<OverviewMetrics, 'backupPileUp' | 'notifyFailing'>; settings: QuietusSettings | null; newApps: StackRecord[] }): Need[] {
+export function needsYou(d: { stacks: StackRecord[]; queue: QueueItem[]; metrics: Pick<OverviewMetrics, 'backupPileUp' | 'notifyFailing'>; settings: QuietusSettings | null; newApps: StackRecord[]; agents?: boolean }): Need[] {
   const out: Need[] = [];
+  const agents = d.agents ?? true;
+  /** An agent has it or will. Where none runs the job waits, and the owner is still the one to act. */
+  const handed = (stack: string) => agents && d.queue.some((q) => q.stackName === stack && q.status !== 'escalated');
   for (const s of d.stacks) {
     if (s.activity || getStackStatus(s) !== 'issue') continue;
-    const f = stackFace(s);
+    const f = stackFace(s, agents);
     const act = f.main?.action;
     if (act !== 'start' && act !== 'restart' && act !== 'clear-hold') continue;
-    const busy = d.queue.some((q) => q.stackName === s.name && q.status !== 'escalated');
-    const why = [f.more, busy ? 'An agent is already on it.' : ''].filter(Boolean).join(' ');
+    const why = [f.more, handed(s.name) ? 'An agent is already on it.' : ''].filter(Boolean).join(' ');
     out.push({ id: `app/${s.name}`, kind: 'app', tone: 'danger', stack: s.name, says: f.says, ...(why ? { why } : {}), button: f.main!.label, act: { do: act, stack: s.name } });
   }
   if (d.metrics.notifyFailing.length && d.settings) {
@@ -60,7 +62,7 @@ export function needsYou(d: { stacks: StackRecord[]; queue: QueueItem[]; metrics
   // Updates that only the owner can end; the ones Quietus or an agent handles are not news.
   const waits: { s: StackRecord; p: PendingUpdate }[] = d.stacks
     .filter((s) => s.tier !== 'unassigned' && !s.hold && !s.activity)
-    .flatMap((s) => (s.pendingUpdates ?? []).filter((p) => p.wait?.owner && !d.queue.some((q) => q.stackName === s.name && q.status !== 'escalated')).map((p) => ({ s, p })));
+    .flatMap((s) => (s.pendingUpdates ?? []).filter((p) => p.wait?.owner && !handed(s.name)).map((p) => ({ s, p })));
   for (const { s, p } of waits.sort((a, b) => a.p.detectedAt.localeCompare(b.p.detectedAt))) {
     const part = p.serviceName === s.name ? '' : `${p.serviceName} `;
     const movesOff = p.databaseHold === 'major' && !p.move && d.settings?.rehearsalDir === '';

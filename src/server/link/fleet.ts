@@ -54,13 +54,13 @@ export function appOf(s: Seen): MachineApp {
 }
 
 /** The body as JSON, or an error once it is larger than a machine's list can be. */
-async function readCapped(res: Response): Promise<unknown> {
+export async function readCapped(res: Response, most: number = LOOK_LIMITS.bytes): Promise<unknown> {
   const parts: Uint8Array[] = [];
   let size = 0;
   const reader = res.body?.getReader();
   for (let part = await reader?.read(); part?.value; part = await reader?.read()) {
     size += part.value.byteLength;
-    if (size > LOOK_LIMITS.bytes) {
+    if (size > most) {
       await reader?.cancel();
       throw new Error('its answer is too large');
     }

@@ -57,13 +57,24 @@ export class OperationLockManager {
     this.stopping = true;
   }
 
+  private pausedUntil = 0;
+
+  /** For the next `ms` no operation starts, as after refuseNew; then it goes on by itself. 0 ends it now. */
+  pause(ms: number): void {
+    this.pausedUntil = Date.now() + ms;
+  }
+
+  paused(): boolean {
+    return Date.now() < this.pausedUntil;
+  }
+
   /** How many operations run now. */
   running(): number {
     return this.stackLocks.size + this.globalLocks.size;
   }
 
   private mayStart(target: string): void {
-    if (this.stopping && !this.held.getStore()?.size) throw new StoppingError(target);
+    if ((this.stopping || this.paused()) && !this.held.getStore()?.size) throw new StoppingError(target);
   }
 
   /** What runs on the stack now, for the page; null when nothing does. */

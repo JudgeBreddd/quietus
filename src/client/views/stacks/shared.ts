@@ -14,15 +14,15 @@ export const BACKUP_SCHEDULES: Array<{ id: BackupSchedule; label: string }> = [
 
 /**
  * 0.2.2: what the owner can do with a waiting update. `agent`: the policy sends it to the agent. `now`: Quietus can install
- * it on a click; never a new major of a database, whose data has to move. `move`: Quietus moves that data itself (0.3.0).
+ * it on a click; never a new major of a database, whose data has to move. `move`: Quietus moves that data itself (0.3.0). `agents`: whether any run for this machine.
  */
-export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold' | 'move'>): { agent: boolean; now: boolean; routed: boolean; move: boolean } {
+export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold' | 'move'>, agents = true): { agent: boolean; now: boolean; routed: boolean; move: boolean } {
   if (p.move) return { agent: false, now: false, routed: false, move: true };
   const routed =
     stack.tier === 'agent-only' ||
     (p.semverDiff === 'major' && stack.tier !== 'auto-all') ||
     (p.databaseHold === 'major' && stack.tier !== 'unassigned' && stack.tier !== 'pinned');
-  return { agent: routed && !isProtected(stack), now: p.databaseHold !== 'major', routed, move: false };
+  return { agent: agents && routed && !isProtected(stack), now: p.databaseHold !== 'major', routed, move: false };
 }
 
 export const TIERS: UpdateTier[] = ['unassigned', 'auto-all', 'auto-minor', 'agent-only', 'pinned'];

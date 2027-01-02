@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { BackupBackend, DetectedWatcher, LabelRule, OperatorApiKeyRecord, OperatorApiScope, QuietusSettings, ThemeId, WatcherKind } from '@shared/types';
+import type { BackupBackend, DetectedWatcher, LabelRule, OperatorApiKeyRecord, OperatorApiScope, QuietusSettings, SettingsPatch, ThemeId, WatcherKind } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,6 +9,7 @@ import { Input, Switch, Textarea } from '@/components/inputs';
 import { confirmAction } from '@/lib/confirm';
 import { apiRoot } from '@/lib/api';
 import { useApi, useMachine } from '@/lib/machine';
+import { AddMachine } from '@/views/MachineForms';
 import { SavedTick, useSaved } from '@/lib/saved';
 import { AlertSettings } from './AlertSettings';
 import { PhoneAlerts } from './PhoneAlerts';
@@ -27,7 +28,7 @@ const THEMES: Array<{ id: ThemeId; label: string; desc: string }> = [
 
 export function SettingsView(props: {
   settings: QuietusSettings;
-  onSave: (patch: Partial<QuietusSettings>) => Promise<void>;
+  onSave: (patch: SettingsPatch) => Promise<void>;
 }) {
   const api = useApi();
   // What only makes sense here: the page's own look, this browser's alerts, keys and webhooks (a helper opens no port).
@@ -823,6 +824,16 @@ export function SettingsView(props: {
           <SavedTick state={saved} field="labelRules" />
         </CardContent>
       </Card>
+
+      {!machine && (
+      <Card data-testid="settings-machines">
+        <CardHeader>
+          <CardTitle>Other machines</CardTitle>
+          <CardDescription>This Quietus can look after the apps on your other Linux machines too. Each runs a small helper, and you see them all here.</CardDescription>
+        </CardHeader>
+        <CardContent><AddMachine /></CardContent>
+      </Card>
+      )}
 
       {/* Auth & Export */}
       <Card>

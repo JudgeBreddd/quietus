@@ -159,8 +159,20 @@ export class BackupManager {
     return this.scheduleRunning;
   }
 
+  /** The same, or a stored backup is being tried out in a copy. */
+  get working(): boolean {
+    return this.scheduleRunning || this.proving;
+  }
+
+  private pausedUntil = 0;
+
+  /** For the next `ms` no scheduled backup or trial of one starts. 0 ends it now. */
+  pause(ms: number): void {
+    this.pausedUntil = Date.now() + ms;
+  }
+
   async runDueScheduledBackups(onChanged?: () => void): Promise<number> {
-    if (this.scheduleRunning) return 0;
+    if (this.scheduleRunning || Date.now() < this.pausedUntil) return 0;
     this.scheduleRunning = true;
     let ran = 0;
     try {
@@ -233,7 +245,7 @@ export class BackupManager {
    */
   async proveOneDue(onChanged?: () => void): Promise<BackupProof | null> {
     const settings = this.db.getSettings();
-    if (this.proving || settings.watchOnly || settings.proveBackups === false) return null;
+    if (this.proving || Date.now() < this.pausedUntil || settings.watchOnly || settings.proveBackups === false) return null;
     this.proving = true;
     try {
       const due = this.db

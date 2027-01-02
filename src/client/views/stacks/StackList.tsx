@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import type { FleetStatsSnapshot, QueueItem, StackRecord } from '@shared/types';
+import { useAgents } from '@/lib/machine';
 import { Badge } from '@/components/badge';
 import { UpdateMarkBadge } from '@/components/UpdateMarkBadge';
 import { Button } from '@/components/ui/button';
@@ -163,6 +164,7 @@ export function StackList(props: {
   anyStacks: boolean;
 }) {
   const { filtered, selectedName, queue, updatingStack, fleetStats, stackDetectedLabels, onSelect, anyStacks } = props;
+  const agents = useAgents();
   if (filtered.length === 0) {
     return (
       <Card role="status" className="p-8 text-center text-sm text-muted-foreground">
@@ -227,7 +229,7 @@ export function StackList(props: {
                         ? 'Updating stack...'
                         : activeJob?.status === 'running'
                           ? `Agent working (${activeJob.kind})...`
-                          : `Agent queued (${activeJob?.kind})`}
+                          : agents ? `Agent queued (${activeJob?.kind})` : `Waits for an agent (${activeJob?.kind})`}
                     </div>
                   )}
                   <div className="truncate text-muted-foreground">

@@ -26,7 +26,8 @@ import { containerShape, MissingBindSourceError, missingBindSources, replicaKeys
 import type { ContainerRecord, ContainerResourceStats, FleetStatsSnapshot, OrphanVolumeInfo, StackRecord, TrustedWriter, StackResourceStats } from '../shared/types.js';
 import { type DeclaredStore, type ImageDigests, memoryDeclaredStore, protectedDeclared, repoDigestsOf } from './compose.js';
 import type { OperationLockManager } from './locks.js';
-import { HELPER_OWNER_LABEL, helperOwnerLabel } from './sandbox.js';
+import type { HelperPlace } from '../shared/machine-levels.js';
+import { HELPER_OWNER_LABEL, helperOwnerLabel, sandboxDataDir } from './sandbox.js';
 import { type GuardNote, isProtected, protectedComparePaths, protectedResourceRefusal } from './guard.js';
 import { isConfigLabel } from './label-config.js';
 import { type NetworkView, noNetworkDiagnosis } from './why.js';
@@ -671,6 +672,53 @@ export class DockerClient {
       mounts: (me.Mounts ?? []).filter((m) => m.Type === 'bind' && m.Source && m.Destination).map((m) => ({ source: m.Source!, destination: m.Destination! })),
       image: me.Image ?? null,
     };
+  }
+
+  /**
+   * 0.4.0: the container this helper runs in, for "Remove machine". Its id comes from this process's own mounts. Those can
+   * name another container (a shared network, a mounted Docker folder), so it must also hold this helper's own key.
+   */
+  private async ownHelper(key: string | undefined, { inContainer, selfId }: SelfProbe): Promise<HelperPlace & { id: string; image: string; socket: string | null; outside: boolean }> {
+    if (!inContainer || !selfId || !/^[0-9a-f]{64}$/.test(selfId)) throw new Error('it cannot tell which container it runs in');
+    const me = await this.inspectContainer(selfId);
+    if (me.Id !== selfId || !key || !me.Config?.Env?.includes(`QUIETUS_JOIN=${key}`)) throw new Error('the container it found does not hold its key, so it may be another one');
+    const mounts = me.Mounts ?? [];
+    /** The mount a folder of this process is on; none: it is in the container itself, and would go with it. */
+    const mountOf = (dir: string) => mounts.find((m) => m.Destination && (dir === m.Destination || dir.startsWith(`${m.Destination}/`)));
+    const data = mountOf(sandboxDataDir());
+    const plain = (p: string) => path.posix.normalize(p).replace(/^\/var\/run\//, '/run/');
+    const socket = this.unixSocketPath && mounts.find((m) => m.Type === 'bind' && m.Destination && plain(m.Destination) === plain(this.unixSocketPath));
+    return {
+      id: me.Id,
+      image: me.Image ?? '',
+      container: me.Name.replace(/^\//, ''),
+      dataFolder: (data?.Type === 'volume' ? data.Name : data?.Source) ?? 'inside its container',
+      outside: Boolean(data && mountOf(path.resolve(process.env.QUIETUS_BACKUPS_DIR || './backups'))),
+      socket: (socket && socket.Source) || null,
+    };
+  }
+
+  async ownPlace(key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
+    const { container, dataFolder } = await this.ownHelper(key, probe);
+    return { container, dataFolder };
+  }
+
+  /**
+   * 0.4.0: starts the short-lived container that stops and removes this helper's own one (link/take-away.ts), and answers once
+   * that runs. It is Quietus's own image by id, never pulled, with no network, no host folder and only the Docker socket.
+   * Nothing here comes from a request.
+   */
+  async startOwnRemoval(key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
+    const { id, image, socket, outside, container, dataFolder } = await this.ownHelper(key, probe);
+    if (!image) throw new Error('Docker does not say which image it runs');
+    if (!outside) throw new Error('its data or its backups are inside its container, and would go with it');
+    if (!socket) throw new Error('it reaches Docker by another way than a mounted socket');
+    await this.runDocker([
+      'run', '-d', '--rm', '--pull', 'never', '--label', 'quietus.helper=leave', '--label', 'quietus-helper=1', '--label', helperOwnerLabel(), '--network', 'none',
+      '--name', `quietus-leave-${crypto.randomUUID().slice(0, 8)}`, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--pids-limit', '64',
+      '--mount', `type=bind,src=${socket},dst=/var/run/docker.sock`, '--entrypoint', 'node', image, 'dist/server/link/take-away.js', id,
+    ], 30_000);
+    return { container, dataFolder };
   }
 
   /**

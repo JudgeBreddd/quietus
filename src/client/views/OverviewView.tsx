@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
-import { useApi, useMachine } from '@/lib/machine';
+import { NO_AGENTS, useApi, useMachine } from '@/lib/machine';
 import { stackHash } from '@/lib/route';
 import { SkippedUpdateRow } from '@/components/skipped-update';
 import { activeSkips, reviewDue } from '@/lib/skips';
@@ -85,7 +85,7 @@ export function OverviewView(props: {
   // The same three states the Queue page lists as active work.
   const activeCount = activeQueue.filter((q) => q.status !== 'escalated').length;
   const allQuiet = issueStacks.length === 0 && escalated.length === 0;
-  const needs = needsYou({ stacks, queue: activeQueue, metrics, settings, newApps: unassigned.filter((s) => s.composeFile !== null && !s.labelFields?.tier) });
+  const needs = needsYou({ stacks, queue: activeQueue, metrics, settings, newApps: unassigned.filter((s) => s.composeFile !== null && !s.labelFields?.tier), agents: !machine });
   const headline = allQuiet
     ? 'Silence is operational.'
     : [
@@ -385,7 +385,7 @@ export function OverviewView(props: {
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
               <CardTitle>Live Queue</CardTitle>
-              <CardDescription>Jobs waiting for or being worked on by an agent.</CardDescription>
+              <CardDescription>{machine ? `Jobs waiting for an agent. ${NO_AGENTS}` : 'Jobs waiting for or being worked on by an agent.'}</CardDescription>
             </div>
             <Button variant="ghost" size="sm" onClick={() => onNavigate('queue')}>
               View all

@@ -448,6 +448,8 @@ export interface TrustedWriter {
   target: string;
 }
 
+/** A change of settings. Null empties one that another machine keeps to itself (an empty text there means: not changed). */
+export type SettingsPatch = { [K in keyof QuietusSettings]?: QuietusSettings[K] | null };
 /** Settings as a page has them. Another machine's secret ones come empty; `hiddenSettings` names those that are filled in (app.ts settingsFor). */
 export type ShownSettings = QuietusSettings & { hiddenSettings?: string[] };
 

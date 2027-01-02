@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { NO_AGENTS } from '@/lib/machine';
 import type { StackFace } from '@/lib/stack-face';
 import { cn } from '@/lib/utils';
 import { LIFECYCLE_BUSY } from './shared';
@@ -59,7 +60,7 @@ const RISKY: typeof ROWS = [
 ];
 
 /** 0.3.0: every other button, with what happens and whether data is safe in words: a phone has no tooltip. */
-export function ActionList(props: { busy: boolean; isSelf: boolean; doing: (busyLabel: string, text: string) => ReactNode; agentLabel: string; agentBusy: boolean; run: (id: RowId) => void }) {
+export function ActionList(props: { busy: boolean; isSelf: boolean; doing: (busyLabel: string, text: string) => ReactNode; agentLabel: string; agentBusy: boolean; agents: boolean; run: (id: RowId) => void }) {
   const { busy, isSelf, doing, agentLabel, agentBusy, run } = props;
   const row = (r: (typeof ROWS)[number]) => {
     const notSelf = isSelf && (r.off || r.id === 'recreate');
@@ -79,7 +80,8 @@ export function ActionList(props: { busy: boolean; isSelf: boolean; doing: (busy
     <details data-testid="more-actions" className="rounded-md border border-border">
       <summary className="cursor-pointer px-3 py-2 text-xs font-medium">More actions</summary>
       <div className="space-y-3 border-t border-border p-3">
-        <div role="group" aria-label="Routine actions"><ul className="space-y-2">{ROWS.map(row)}</ul></div>
+        <div role="group" aria-label="Routine actions"><ul className="space-y-2">{ROWS.filter((r) => r.id !== 'agent' || props.agents).map(row)}</ul></div>
+        {!props.agents && <p className="text-xs text-muted-foreground">{NO_AGENTS}</p>}
         <div role="group" aria-label="Dangerous actions" className="rounded-md border border-destructive/40 bg-destructive/5 p-2"><ul className="space-y-2">{RISKY.map(row)}</ul></div>
       </div>
     </details>

@@ -7,7 +7,7 @@ import { makeContainer, makeStack } from './helpers/make-stack.js';
 const NOW = Date.parse('2026-12-28T12:00:00Z');
 const p = (o: Partial<PendingUpdate> = {}): PendingUpdate => ({ serviceName: 'app', containerName: 'a', currentTag: '1.0.0', newTag: '1.1.0', semverDiff: 'minor', watcher: 'wud', detectedAt: '2026-12-20T00:00:00Z', ...o });
 const s = (o: Partial<StackRecord> = {}): StackRecord => makeStack({ name: 'a', tier: 'auto-all', containers: [makeContainer({ name: 'a', serviceName: 'app', image: 'app:1.0.0', currentTag: '1.0.0' })], ...o });
-const f = (o: Partial<WaitFacts> = {}): WaitFacts => ({ now: NOW, watchOnly: false, isMove: false, movesOff: null, moving: false, move: null, decision: 'auto-update', closedWindow: null, backupNot: null, link: 'https://example.com', ...o });
+const f = (o: Partial<WaitFacts> = {}): WaitFacts => ({ now: NOW, watchOnly: false, isMove: false, movesOff: null, moving: false, move: null, decision: 'auto-update', closedWindow: null, backupNot: null, link: 'https://example.com', agents: true, ...o });
 const move = { state: 'waits', note: 'nag.py:25 reads it', createdAt: '2026-12-27T00:00:00Z', by: 'quietus' as const, found: true, undone: 0 };
 const failed = { serviceName: 'app', tag: '1.1.0', failedAt: '2026-12-21T00:00:00Z', message: 'did not start' };
 
@@ -33,6 +33,7 @@ describe('why an update waits', () => {
     ['no digest', s(), p({ heldReason: 'no digest' }), f(), /no digest/, false],
     ['protected', s({ tags: ['protected'] }), p(), f(), /only when you say so/, true],
     ['for the agent', s({ tier: 'auto-minor' }), p({ semverDiff: 'major' }), f({ decision: 'queue-agent' }), /big step/, true],
+    ['for the agent, where none runs', s({ tier: 'auto-minor' }), p({ semverDiff: 'major' }), f({ decision: 'queue-agent', agents: false }), /big step.*You press Update now\. Agents do not run/, true],
     ['unclassified', s({ tier: 'auto-minor' }), p({ semverDiff: 'unknown' }), f({ decision: 'queue-agent' }), /does not say how big/, true],
     ['a new build of the same name', s({ tier: 'auto-minor' }), p({ newTag: '1.0.0', semverDiff: 'unknown' }), f({ decision: 'queue-agent' }), /A new build of 1\.0\.0 is out/, true],
     ['watch-only', s(), p(), f({ watchOnly: true }), /only watches/, false],

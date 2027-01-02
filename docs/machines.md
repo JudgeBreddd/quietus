@@ -2,7 +2,7 @@
 
 One Quietus can work on more than one machine. The **main** one has the screen. Every other machine runs a **helper**: the same image, without a screen or a login. A helper has its own database, backups and schedule, and keeps following its apps' policies when the main one is off.
 
-> Adding, changing and removing a machine has no screen yet, only the API below. Agents, backups on the main one and updates of the helpers follow in later versions. Until then agent jobs wait in a helper's queue.
+> Agents, backups on the main one and updates of the helpers follow in later versions. Until then an agent's job waits in the helper's queue, and the pages of a helper offer no agent.
 
 ## On the screen
 
@@ -14,11 +14,17 @@ With one machine the screens are as before.
 
 ## Add a machine
 
-Sign in to the main Quietus first; these calls take the same session as the screen.
+The first one is added in **Settings**, under Other machines; the next ones on **All machines**.
 
-1. Say where other machines reach the main one, in the order to try: `PUT /api/machines/addresses` with `{"addresses": ["192.168.1.10:8088"]}`. Use its own address and port. An address behind a reverse proxy does not work, because the proxy ends the encrypted connection.
-2. Make a key: `POST /api/machines` with `{"name": "attic"}`. The answer holds the key. It is shown once.
-3. On the other machine, start Quietus with that key. Publish no port:
+1. Press **Add machine** and type a name. The rest is filled in: what the main one may do there, the address of the main one, and the folder with the apps on the new machine.
+2. Press **Make the command**, then **Copy**.
+3. Paste it in a terminal on the new machine. It needs Linux (WSL too) and Docker.
+
+The machine shows by itself once it connects.
+
+**The address** is guessed from the address of the page. Check it when you opened the page on the machine itself or over https. An address behind a reverse proxy does not work, because the proxy ends the encrypted connection. The main one keeps a list of addresses, and a helper tries them in order; **Addresses** on All machines changes it.
+
+With a compose file instead, put the key from the command in `QUIETUS_JOIN` and publish no port:
 
 ```yaml
 services:
@@ -27,13 +33,18 @@ services:
     container_name: quietus
     restart: unless-stopped
     environment:
+      QUIETUS_STACKS_DIR: /opt/stacks
       QUIETUS_JOIN: "the key"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /srv/quietus/data:/data
       - /srv/quietus/backups:/backups
-      - /srv/stacks:/srv/stacks
+      - /opt/stacks:/opt/stacks
 ```
+
+### Over the API
+
+Each of these takes the same session as the screen: `PUT /api/machines/addresses` with `{"addresses": ["192.168.1.10:8088"]}`, then `POST /api/machines` with `{"name": "attic"}`. That answer holds the key, once.
 
 `GET /api/machines` then shows it as `connected`. Every address under `/api/` works for that machine as `/api/m/<machine id>/`: `GET /api/m/<id>/stacks` lists its stacks. These do not work for another machine, and answer `not-over-the-link`: signing in and out (`/api/auth/`), alerts to a phone (`/api/push/`), the watcher's webhooks, API keys, the operator API (`/api/v1/`) and the agents' own addresses. A read that gets no answer within 30 seconds ends with a 504.
 
@@ -43,15 +54,15 @@ With `QUIETUS_JOIN` set but empty, Quietus does not start. It would otherwise st
 
 ## What the main one may do
 
-`PATCH /api/machines/<id>` with `{"level": "watch"}` changes it. The helper checks it on every request.
+**Manage** on a machine's card changes it, as does `PATCH /api/machines/<id>` with `{"level": "watch"}`. The helper checks it on every request.
 
 | Level | May |
 |---|---|
 | `watch` | Look, also at the apps' logs as they are. No compose file, `.env` or template, and no own commands, notes or probe address of an app, since they can hold passwords |
 | `everyday` | Also start, stop, update, back up, skip and rehearse |
-| `everything` (default) | Also edit files and settings, run commands, restore and delete |
+| `everything` (default) | Also edit files and settings, run commands, restore and delete, and remove the helper itself |
 
-Passwords and webhook addresses in a helper's settings never cross the link. Settings show them as empty and name them in `hiddenSettings`. Saving an empty one changes nothing; `null` removes it. A test alert says only whether it arrived; that machine's work log says why not.
+Passwords and webhook addresses in a helper's settings never cross the link. Settings show them as empty and name them in `hiddenSettings`. Saving an empty one changes nothing; **Remove** beside it takes it away (`null` over the API). A test alert says only whether it arrived; that machine's work log says why not.
 
 The level protects a machine from mistakes. It does not protect it from someone who took over the main Quietus, because that person can change the level.
 
@@ -62,12 +73,24 @@ The level protects a machine from mistakes. It does not protect it from someone 
 | Either machine restarts, or the helper gets another address | Nothing. The helper connects again within a minute |
 | The main one gets another address | Add the new one to the list first, while the helpers are connected. They keep it |
 | The main one moves to new hardware | Move its data folder. The `link` folder in it is its identity; without it every machine needs a new key |
-| A helper lost its data folder | Its used key no longer works. Make a new one with `POST /api/machines/<id>/key`, put it in `QUIETUS_JOIN` and start the helper again |
+| A helper lost its data folder | Its used key no longer works. **Manage**, **New key** makes another (`POST /api/machines/<id>/key`). Remove the old helper's container and run the new command, or put the key in `QUIETUS_JOIN` and start it again |
 | A key may have leaked | The same: a new key ends the old one and its connection at once |
 | The log says two machines use one key | A data folder was copied. Add the second machine as one of its own and put its new key in `QUIETUS_JOIN` there |
-| You remove a machine | `DELETE /api/machines/<id>` ends its connection at once. Then stop the helper on that machine. Its apps keep running |
+| You remove a machine | See below |
 
 A helper's log says why it can't connect.
+
+## Remove a machine
+
+**Manage**, **Remove this machine**. Its apps keep running, and nothing of theirs is touched.
+
+- The helper stops and removes its own container, and nothing else: no other container, no volume, network, image or folder. Its data folder and its backups stay, and the screen says where the data folder is. A container cannot remove itself, so the helper starts a second one for a few seconds, from its own image, with only the Docker socket.
+- The main one forgets the machine once the helper said it started and its connection stayed away. If anything goes wrong, the machine stays in the list, and the screen says why and gives the command.
+- It refuses while an update, a backup or a restore runs there, and below the level "Everything". It also refuses when the helper reaches Docker by another way than a mounted socket, or keeps its data inside the container.
+- A machine that is off is only taken off the list. Its helper goes on by itself until you remove it there: `docker stop quietus && docker rm quietus`.
+- If you started the helper from a compose file, delete that file too. The next `docker compose up` would start it again.
+
+Over the API, `POST /api/machines/<id>/leave` removes the helper and the machine, and `DELETE /api/machines/<id>` only takes it off the list and ends its connection.
 
 ## How the link is protected
 
