@@ -1,5 +1,6 @@
 // T08: response bodies the server builds and the client reads. Both import these, so renaming a field fails typecheck
 // on whichever side was not changed (a `tier` -> `policy` rename no longer compiles on the server and breaks the browser).
+import type { MachineView } from './machine-levels.js';
 import type {
   BackupRecord,
   OverviewMetrics,
@@ -63,4 +64,10 @@ export interface SetupCheckResponse {
 export interface StackFilesResponse {
   files: StackFileItem[];
   stackDir: string | null;
+}
+
+export interface MachinesResponse {
+  machines: MachineView[];
+  /** Where helpers find this Quietus, in the order they try. */
+  addresses: string[];
 }

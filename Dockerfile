@@ -32,7 +32,7 @@ FROM node:22-slim AS runtime
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl zstd restic sqlite3 git \
+    ca-certificates curl zstd restic sqlite3 git openssl \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Docker CLI + Compose plugin for stack operations. 28 or newer: an older one leaves out the image descriptor,

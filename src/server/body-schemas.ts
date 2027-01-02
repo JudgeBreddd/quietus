@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
+import { addressesShape } from './link/wire.js';
+import { MACHINE_LEVELS } from '../shared/machine-levels.js';
 import type { OperatorApiScope, QuietusSettings, StackRecord } from '../shared/types.js';
 
 /**
@@ -287,3 +289,9 @@ export function parseImportDoc(body: unknown, storedSettings: object, storedStac
   });
   return { settings, stacks, droppedSettings };
 }
+
+const machineName = z.string().trim().min(1).max(40);
+const machineLevel = z.enum(MACHINE_LEVELS);
+export const machineAddBody = z.strictObject({ name: machineName, level: machineLevel.default('everything') });
+export const machineChangeBody = z.strictObject({ name: machineName.optional(), level: machineLevel.optional() });
+export const machineAddressesBody = z.strictObject({ addresses: addressesShape });

@@ -207,8 +207,22 @@ export function hashedCopyScript(cp: string): string {
 /**
  * A directory copy. A Quietus data folder's `instance-id` (one uuid line, sandbox.ts) is left out: two Quietus
  * processes with one id would claim each other's sandbox objects. Only a file of exactly that shape is dropped.
+ * The keys between machines belong to one Quietus, so they stay out too: the files link/ may hold (link/identity.ts,
+ * link/helper.ts), by name, beside any `quietus.db`. Anything else in that folder stays, and a `link` that is a symlink
+ * is not followed. The copy fails when a key can still be reached there.
  */
-export const DIR_COPY = "cp -a /src/. /dst/ && if grep -qxE '[0-9a-f-]{36}' /dst/instance-id 2>/dev/null; then rm -f /dst/instance-id; fi";
+const NO_LINK_KEYS = [
+  'for db; do d="${db%/*}/link"',
+  'if [ ! -L "$d" ]; then rm -f "$d/helper.json" "$d/helper.json.new" || exit 1',
+  'if [ ! -L "$d/identity" ]; then rm -f "$d/identity/key.pem" "$d/identity/cert.pem" || exit 1; rmdir "$d/identity" 2>/dev/null; fi',
+  'rmdir "$d" 2>/dev/null; fi',
+  'for f in helper.json helper.json.new identity/key.pem; do if [ -e "$d/$f" ]; then echo "a key of this Quietus is still in the copy" >&2; exit 1; fi; done; done',
+].join('; ');
+export const DIR_COPY = [
+  'cp -a /src/. /dst/',
+  "if grep -qxE '[0-9a-f-]{36}' /dst/instance-id 2>/dev/null; then rm -f /dst/instance-id; fi",
+  `find /dst/. -type f -name quietus.db -exec sh -c '${NO_LINK_KEYS}' _ {} +`,
+].join(' && ');
 
 /** Copies, dumps, then overlay volumes. Throws on the first failure; the caller's sweep removes what was made. */
 export async function runSteps(plan: MountPlan, deps: RunStepsDeps): Promise<void> {
