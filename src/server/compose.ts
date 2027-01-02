@@ -7,6 +7,7 @@ import type { StackFileItem, StackRecord, TrustedWriter } from '../shared/types.
 import { type ComposeTarget, hostResolver, isInsideDir, overrideInsideOwnFolder, stackComposeTarget } from './compose-args.js';
 import type { LastGoodDeclared, QuietusDB } from './db.js';
 import type { ComposeConfigResult, DockerApi, DockerResourceOwner } from './docker.js';
+import { sandboxDataDir } from './sandbox.js';
 import { type GuardNote, type ProtectedDeclared, protectedComparePaths, protectedResourceRefusal } from './guard.js';
 
 const MAX_EDITABLE_BYTES = 1024 * 1024; // 1 MB safety cap for text config files
@@ -65,6 +66,26 @@ function copyPreservingOwner(srcPath: string, destPath: string): void {
   }
 }
 
+/**
+ * Whether `target` is in Quietus's own data folder, which holds its database and the keys of the link to other
+ * machines: no file function goes in, for any caller. Compared by device and inode, because /data and <stack>/data can
+ * be two mounts of one folder, which have two real paths. Only the folders from the target up to the stack folder
+ * count. An error while looking is thrown on, and so refuses.
+ */
+function inOwnData(stackDir: string, target: string): boolean {
+  const own = fs.statSync(sandboxDataDir(), { bigint: true, throwIfNoEntry: false });
+  if (!own || !fs.existsSync(stackDir)) return false;
+  const root = fs.realpathSync(stackDir);
+  let at = target;
+  while (!fs.existsSync(at) && at !== path.dirname(at)) at = path.dirname(at);
+  const isOwn = (dir: string): boolean => {
+    const st = fs.statSync(dir, { bigint: true });
+    return st.dev === own.dev && st.ino === own.ino;
+  };
+  for (at = fs.realpathSync(at); isInsideDir(root, at); at = path.dirname(at)) if (isOwn(at)) return true;
+  return isOwn(root);
+}
+
 export function resolveJailedStackFile(stackDir: string, relPath: string): string {
   const root = path.resolve(stackDir);
   const candidate = path.resolve(root, relPath);
@@ -92,6 +113,7 @@ export function resolveJailedStackFile(stackDir: string, relPath: string): strin
       }
     }
   }
+  if (inOwnData(root, candidate)) throw new Error("This is in Quietus's own data folder, which cannot be opened or changed here");
   return candidate;
 }
 
@@ -101,7 +123,7 @@ export function listStackFiles(stackDir: string): StackFileItem[] {
   const results: StackFileItem[] = [];
 
   const walk = (dir: string, depth: number): void => {
-    if (depth > 3) return;
+    if (depth > 3 || inOwnData(root, dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.git' || entry.name === 'node_modules' || entry.name.endsWith('.bak')) continue;
       const full = path.join(dir, entry.name);

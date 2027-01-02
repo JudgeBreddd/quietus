@@ -174,6 +174,12 @@ export function buildCopyDefinition(input: CopyDefInput): CopyDef {
       } else if (!HANDLED.has(key) && !QUIET.has(key)) dropped.push(`${svc}: dropped ${key}`);
     }
 
+    // With its key a copy would dial the main Quietus; without it, it would be one with no owner yet, and an `open`
+    // rehearsal has a way out.
+    const env = def.environment as Record<string, unknown> | string[] | undefined;
+    if (Object.keys(Array.isArray(env) ? Object.fromEntries(env.map((e) => e.split('='))) : (env ?? {})).includes('QUIETUS_JOIN'))
+      notRehearsed.push(`${svc}: is a helper of another Quietus, and a second one cannot run beside it. Update it without a rehearsal`);
+
     const image = input.images[svc];
     if (!image || !DIGEST_REF.test(image)) notRehearsed.push(`${svc}: no image digest`);
     else out.image = image;

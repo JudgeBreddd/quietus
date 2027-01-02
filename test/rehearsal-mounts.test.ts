@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -441,6 +441,61 @@ describe('runSteps', () => {
     assert.deepEqual((await copy('0f8e2c4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b\n')).files, ['quietus.db']);
     const other = await copy('host-7\n');
     assert.deepEqual(other.files, ['instance-id', 'quietus.db']);
+  });
+  /** DIR_COPY over two folders of this test; `files` are written in the source first. */
+  const dirCopy = async (files: string[], before?: (src: string) => void) => {
+    const src = await mkdtemp(path.join(os.tmpdir(), 'qreh-src-'));
+    const dst = await mkdtemp(path.join(os.tmpdir(), 'qreh-dst-'));
+    for (const f of files) {
+      mkdirSync(path.dirname(path.join(src, f)), { recursive: true });
+      writeFileSync(path.join(src, f), f);
+    }
+    before?.(src);
+    const r = spawnSync('/bin/sh', ['-c', DIR_COPY.replaceAll('/src/', `${src}/`).replaceAll('/dst/', `${dst}/`)], { encoding: 'utf8' });
+    const left = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true }).map((e) => path.relative(dir, path.join(e.parentPath, e.name))).sort();
+    return { src, dst, status: r.status, said: r.stderr, files: () => left(dst), source: () => left(src) };
+  };
+  const KEYS = ['link/helper.json', 'link/helper.json.new', 'link/identity/cert.pem', 'link/identity/key.pem'];
+  it("a directory copy leaves out a Quietus's keys to other machines, wherever its data folder is, and nothing else", async () => {
+    const c = await dirCopy(['quietus.db', ...KEYS, 'deep er/data/quietus.db', ...KEYS.map((k) => `deep er/data/${k}`), 'app/link/helper.json', 'mine/quietus.db', 'mine/link/helper.json', 'mine/link/notes/a.txt', 'mine/link/identity/mine.txt']);
+    assert.equal(c.status, 0, c.said);
+    assert.deepEqual(c.files(), ['app', 'app/link', 'app/link/helper.json', 'deep er', 'deep er/data', 'deep er/data/quietus.db', 'mine', 'mine/link', 'mine/link/identity', 'mine/link/identity/mine.txt', 'mine/link/notes', 'mine/link/notes/a.txt', 'mine/quietus.db', 'quietus.db']);
+    assert.equal(c.source().filter((f) => /key\.pem|helper\.json$/.test(f)).length, 6, 'the live folder keeps all of it');
+  });
+  it('a directory copy follows no link out of it, and fails when a key can still be reached through one', async () => {
+    const outside = await mkdtemp(path.join(os.tmpdir(), 'qreh-out-'));
+    mkdirSync(path.join(outside, 'identity'));
+    writeFileSync(path.join(outside, 'note.txt'), 'note');
+    for (const at of ['link', 'link/identity']) {
+      const c = () =>
+        dirCopy(['quietus.db'], (src) => {
+          mkdirSync(path.dirname(path.join(src, at)), { recursive: true });
+          symlinkSync(at === 'link' ? outside : path.join(outside, 'identity'), path.join(src, at));
+        });
+      assert.equal((await c()).status, 0, at);
+      writeFileSync(path.join(outside, 'identity/key.pem'), 'key');
+      const bad = await c();
+      assert.equal(bad.status, 1, at);
+      assert.match(bad.said, /a key of this Quietus is still in the copy/);
+      assert.deepEqual(readdirSync(outside).sort(), ['identity', 'note.txt']);
+      assert.deepEqual(readdirSync(path.join(outside, 'identity')), ['key.pem']);
+      unlinkSync(path.join(outside, 'identity/key.pem'));
+    }
+  });
+  it("a helper's own stack is not rehearsed, and the report says why; a main Quietus is, without the Docker socket or a port", () => {
+    const def = (environment: unknown, ports: unknown = undefined) =>
+      buildCopyDefinition({
+        id: 'r1',
+        config: { name: 'q', services: { quietus: { image: 'q', environment, ports, volumes: [{ type: 'bind', source: '/var/run/docker.sock', target: '/var/run/docker.sock' }] } } } as ComposeConfig,
+        images: { quietus: `q@sha256:${'a'.repeat(64)}` },
+        scratchDir: '/scratch/r1',
+        mounts: {},
+      });
+    for (const env of [{ QUIETUS_JOIN: 'the key', TZ: 'UTC' }, { QUIETUS_JOIN: null }, ['TZ=UTC', 'QUIETUS_JOIN=the key']]) assert.match(def(env).notRehearsed.join(), /^quietus: is a helper of another Quietus/);
+    const main = def({ TZ: 'UTC' }, [{ target: 8088, published: '8088' }]);
+    assert.deepEqual(main.notRehearsed, []);
+    assert.equal(main.compose.services.quietus?.volumes, undefined);
+    assert.equal(main.compose.services.quietus?.ports, undefined);
   });
   it('removeScratch refuses anything not strictly inside the rehearsal dir', async () => {
     const run = async (): Promise<string> => '';
