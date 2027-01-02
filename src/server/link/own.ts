@@ -6,8 +6,8 @@ import type { OperationLockManager } from '../locks.js';
 
 /** How long nothing new starts on a helper that is being removed. If it is still there after that, it works on. */
 export const LEAVE_PAUSE_MS = 90_000;
-/** How long the removal may begin a try. The rest of the pause is for the last one: Docker takes up to 15 seconds to stop a container. */
-export const LEAVE_TRY_MS = 60_000;
+/** When the removal has ended, whatever came of it. A stop sent just before still has its 15 seconds within the pause. */
+export const LEAVE_END_MS = 75_000;
 
 interface OwnDeps {
   docker: Pick<DockerApi, 'ownPlace' | 'startOwnRemoval'>;
@@ -41,12 +41,12 @@ export function ownRoutes(d: OwnDeps): Hono {
     d.locks.pause(LEAVE_PAUSE_MS);
     d.backups.pause(LEAVE_PAUSE_MS);
     try {
-      const place: HelperPlace = await d.docker.startOwnRemoval(Date.now() + LEAVE_TRY_MS);
+      const place: HelperPlace = await d.docker.startOwnRemoval(Date.now() + LEAVE_END_MS);
       return c.json(place);
     } catch (e) {
-      // Docker may have taken the order: the pause stays, and ends by itself.
+      // It may still come: the pause stays, and ends by itself.
       if (e instanceof RemovalUnsureError)
-        return c.json({ error: 'helper-unsure', message: `Docker did not say that the removal started, so the helper may still go: ${words(e)}. If it is still there in a minute and a half, it works on.` }, 409);
+        return c.json({ error: 'helper-unsure', message: `The removal may have started, and could not be taken back: ${words(e)}. If it is still there in a minute and a half, it works on.` }, 409);
       d.locks.pause(0);
       d.backups.pause(0);
       return c.json({ error: 'helper-stays', message: `The helper could not start its removal: ${words(e)}` }, 409);

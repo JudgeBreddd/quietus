@@ -298,7 +298,7 @@ export class StackHeldError extends ComposeNotStartedError {
   override name = 'StackHeldError';
 }
 
-/** The order to remove this helper was given, and Docker did not say that it was taken: it may run or not. */
+/** The container that removes this helper may run, and it could not be taken back: the helper may still go. */
 export class RemovalUnsureError extends Error {}
 
 export class DockerClient {
@@ -610,6 +610,7 @@ export class DockerClient {
     };
     Config?: { Image?: string; Env?: string[]; Cmd?: string[] | null; Labels?: Record<string, string>; Hostname?: string };
     Mounts?: Array<{ Type?: string; Name?: string; Source?: string; Destination?: string; RW?: boolean }>;
+    HostConfig?: { AutoRemove?: boolean };
   } & NetworkView> {
     return this.request('GET', `/containers/${encodeURIComponent(idOrName)}/json`);
   }
@@ -681,14 +682,16 @@ export class DockerClient {
    * 0.4.0: the container this helper runs in, for "Remove machine". Its id comes from this process's own mounts. Those can
    * name another container (a shared network, a mounted Docker folder), so it must also hold this helper's own key.
    */
-  private async ownHelper(key: string | undefined, { inContainer, selfId }: SelfProbe): Promise<HelperPlace & { id: string; image: string; socket: string | null; outside: boolean }> {
+  private async ownHelper(key: string | undefined, { inContainer, selfId }: SelfProbe): Promise<HelperPlace & { id: string; image: string; socket: string | null; outside: boolean; volumesGo: boolean }> {
     if (!inContainer || !selfId || !/^[0-9a-f]{64}$/.test(selfId)) throw new Error('it cannot tell which container it runs in');
     const me = await this.inspectContainer(selfId);
     if (me.Id !== selfId || !key || !me.Config?.Env?.includes(`QUIETUS_JOIN=${key}`)) throw new Error('the container it found does not hold its key, so it may be another one');
-    const mounts = me.Mounts ?? [];
+    // Only these keep what is on them when the container goes; one in memory (tmpfs) does not.
+    const mounts = (me.Mounts ?? []).filter((m) => m.Type === 'bind' || m.Type === 'volume');
     /** The mount a folder of this process is on; none: it is in the container itself, and would go with it. */
     const mountOf = (dir: string) => mounts.find((m) => m.Destination && (dir === m.Destination || dir.startsWith(`${m.Destination}/`)));
     const data = mountOf(sandboxDataDir());
+    const backups = mountOf(path.resolve(process.env.QUIETUS_BACKUPS_DIR || './backups'));
     const plain = (p: string) => path.posix.normalize(p).replace(/^\/var\/run\//, '/run/');
     const socket = this.unixSocketPath && mounts.find((m) => m.Type === 'bind' && m.Destination && plain(m.Destination) === plain(this.unixSocketPath));
     return {
@@ -696,7 +699,9 @@ export class DockerClient {
       image: me.Image ?? '',
       container: me.Name.replace(/^\//, ''),
       dataFolder: (data?.Type === 'volume' ? data.Name : data?.Source) ?? 'inside its container',
-      outside: Boolean(data && mountOf(path.resolve(process.env.QUIETUS_BACKUPS_DIR || './backups'))),
+      outside: Boolean(data && backups),
+      // Docker deletes such a container when it stops, and its unnamed volumes with it.
+      volumesGo: me.HostConfig?.AutoRemove === true && (data?.Type === 'volume' || backups?.Type === 'volume'),
       socket: (socket && socket.Source) || null,
     };
   }
@@ -709,21 +714,33 @@ export class DockerClient {
   /**
    * 0.4.0: starts the short-lived container that stops and removes this helper's own one (link/take-away.ts), and answers once
    * that runs. It is Quietus's own image by id, never pulled, with no network, no host folder and only the Docker socket.
-   * Nothing here comes from a request. It begins nothing after `until` (ms since 1970). A failure of the start itself is a
-   * RemovalUnsureError: Docker may have taken the order all the same.
+   * Nothing here comes from a request. It does nothing before its go (a new name), which is given once Docker said that it
+   * runs, and nothing after `until` (ms since 1970). When either step fails it is taken back; RemovalUnsureError: that failed too.
    */
   async startOwnRemoval(until: number, key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
-    const { id, image, socket, outside, container, dataFolder } = await this.ownHelper(key, probe);
+    const { id, image, socket, outside, volumesGo, container, dataFolder } = await this.ownHelper(key, probe);
     if (!image) throw new Error('Docker does not say which image it runs');
     if (!outside) throw new Error('its data or its backups are inside its container, and would go with it');
+    if (volumesGo) throw new Error('it was started with --rm, so Docker may delete the volumes of its data or backups with it');
     if (!socket) throw new Error('it reaches Docker by another way than a mounted socket');
-    await this.runDocker([
-      'run', '-d', '--rm', '--pull', 'never', '--label', 'quietus.helper=leave', '--label', 'quietus-helper=1', '--label', helperOwnerLabel(), '--network', 'none',
-      '--name', `quietus-leave-${crypto.randomUUID().slice(0, 8)}`, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--pids-limit', '64',
-      '--mount', `type=bind,src=${socket},dst=/var/run/docker.sock`, '--entrypoint', 'node', image, 'dist/server/link/take-away.js', id, String(until),
-    ], 30_000).catch((e: unknown) => {
-      throw new RemovalUnsureError(e instanceof Error ? e.message : String(e));
-    });
+    const name = `quietus-leave-${crypto.randomUUID().slice(0, 8)}`;
+    let taker = name;
+    try {
+      const { stdout } = await this.runDocker([
+        'run', '-d', '--rm', '--pull', 'never', '--label', 'quietus.helper=leave', '--label', 'quietus-helper=1', '--label', helperOwnerLabel(), '--network', 'none',
+        '--name', name, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--pids-limit', '64',
+        '--mount', `type=bind,src=${socket},dst=/var/run/docker.sock`, '--entrypoint', 'node', image, 'dist/server/link/take-away.js', id, String(until),
+      ], 25_000);
+      if (!/^[0-9a-f]{64}$/.test(stdout.trim())) throw new Error('Docker did not say which container it started');
+      taker = stdout.trim();
+      await this.runDocker(['rename', taker, `${name}-go`], 10_000);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      await this.runDocker(['rm', '-f', taker], 15_000).catch((e2: unknown) => {
+        if (!/No such container/i.test(e2 instanceof Error ? e2.message : String(e2))) throw new RemovalUnsureError(why);
+      });
+      throw new Error(why);
+    }
     return { container, dataFolder };
   }
 

@@ -186,19 +186,20 @@ function AddForm({ onDone }: { onDone: () => void }) {
 export function ManageMachine({ machine: opened, onClose }: { machine: MachineView; onClose: () => void }) {
   const now = useContext(MachinesContext).find((m) => m.id === opened.id);
   const [part, setPart] = useState<'change' | 'key' | 'remove'>('change');
-  const [removed, setRemoved] = useState(false);
+  /** Being removed here, or removed: its box stays when the machine leaves the list. */
+  const [held, setHeld] = useState(false);
   const m = now ?? opened;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-xl" title={part === 'key' ? `A new key for ${m.name}` : part === 'remove' ? `Remove ${m.name}` : `Manage ${m.name}`}>
-        {!now && !removed ? (
+        {!now && !held ? (
           <p role="status" className="text-sm">This machine is not in the list any more.</p>
         ) : part === 'change' ? (
           <ChangeForm machine={m} onKey={() => setPart('key')} onRemove={() => setPart('remove')} />
         ) : part === 'key' ? (
           <NewKey machine={m} />
         ) : (
-          <RemoveForm machine={m} onRemoved={() => setRemoved(true)} />
+          <RemoveForm machine={m} onHeld={setHeld} />
         )}
         <div className="mt-4 flex justify-end"><Button variant="outline" onClick={onClose}>Close</Button></div>
       </DialogContent>
@@ -289,27 +290,30 @@ function ByHand({ place }: { place: HelperPlace | null }) {
   );
 }
 
-function RemoveForm({ machine: m, onRemoved }: { machine: MachineView; onRemoved: () => void }) {
+function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (held: boolean) => void }) {
   const [place, setPlace] = useState<HelperPlace | null>(null);
-  const [state, setState] = useState<'ask' | 'busy' | 'removed' | 'forgotten'>('ask');
+  const [state, setState] = useState<'ask' | 'removing' | 'forgetting' | 'removed' | 'forgotten'>('ask');
   const [error, setError] = useState<string | null>(null);
-  const reach = m.state === 'connected';
+  const busy = state === 'removing' || state === 'forgetting';
+  // Its link ends before the answer comes: what is under way stays on screen.
+  const reach = state === 'removing' || m.state === 'connected';
   const may = reach && m.level === 'everything';
   useEffect(() => {
     if (reach) void apiFor(m.id).helperPlace().then(setPlace, () => undefined);
   }, [m.id, reach]);
 
   async function go(how: 'removed' | 'forgotten') {
-    setState('busy');
+    setState(how === 'removed' ? 'removing' : 'forgetting');
     setError(null);
+    onHeld(true);
     try {
       if (how === 'removed') setPlace(await api.removeMachine(m.id));
       else await api.forgetMachine(m.id);
-      onRemoved();
       setState(how);
     } catch (e) {
       setError(words(e));
       setState('ask');
+      onHeld(false);
     }
   }
 
@@ -340,6 +344,7 @@ function RemoveForm({ machine: m, onRemoved }: { machine: MachineView; onRemoved
       ) : (
         m.joinedAt && <p className="text-sm">{reach ? `It is set to "${MACHINE_LEVEL_NAMES[m.level]}", so its helper may not be removed from here.` : `${m.name} cannot be reached now, so its helper stays there.`} This only takes it off the list, and then shows the command that removes the helper.</p>
       )}
+      {state === 'removing' && <p role="status" className="text-sm">This takes up to about 20 seconds, because Quietus waits to see that its helper is really gone.</p>}
       <Failed text={error} />
       {error && may && (
         <>
@@ -348,8 +353,8 @@ function RemoveForm({ machine: m, onRemoved }: { machine: MachineView; onRemoved
         </>
       )}
       <div className="flex flex-wrap gap-2">
-        {may && <Button variant="destructive" className="text-danger" disabled={state === 'busy'} onClick={() => void go('removed')}>{state === 'busy' ? 'Removing…' : error ? 'Try again' : 'Remove machine'}</Button>}
-        {(!may || error) && <Button variant={may ? 'outline' : 'destructive'} className={may ? '' : 'text-danger'} disabled={state === 'busy'} onClick={() => void go('forgotten')}>Only take it off the list</Button>}
+        {may && <Button variant="destructive" className="text-danger" disabled={busy} onClick={() => void go('removed')}>{state === 'removing' ? 'Removing…' : error ? 'Try again' : 'Remove machine'}</Button>}
+        {(!may || error) && <Button variant={may ? 'outline' : 'destructive'} className={may ? '' : 'text-danger'} disabled={busy} onClick={() => void go('forgotten')}>Only take it off the list</Button>}
       </div>
     </div>
   );

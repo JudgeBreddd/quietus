@@ -22,7 +22,7 @@ const ACK_MS = 3_000;
  * How long a read may wait for the first word of its answer, and when a link that stopped answering is given up. How long a
  * helper that said it goes may take, and how long its link must stay away before it counts as gone.
  */
-export const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS, leave: 45_000, gone: 4_000 };
+export const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS, leave: 45_000, gone: 15_000 };
 /** Lines a minute about one machine coming and going. */
 const COMINGS = 6;
 
@@ -158,7 +158,8 @@ export class LinkMain {
     this.changed(id);
   }
 
-  /** True once the link of a helper that removes itself is gone and stays away; one that only broke off is back sooner. */
+  /** True once the link of a helper that removes itself is gone and stays away. A helper that only lost it dials again after about a second,
+   * and then after up to 30, so one that is away longer than `gone` while its removal failed is taken for gone as well. */
   async left(id: string): Promise<boolean> {
     const end = Date.now() + this.times.leave;
     for (let since = 0; Date.now() < end; await wait(100)) {

@@ -74,7 +74,10 @@ export class OperationLockManager {
   }
 
   private mayStart(target: string): void {
-    if ((this.stopping || this.paused()) && !this.held.getStore()?.size) throw new StoppingError(target);
+    if (!this.stopping && !this.paused()) return;
+    // Only work that still runs: a step left over from work that ended holds nothing any more.
+    const live = [...this.stackLocks.values()].some((h) => this.held.getStore()?.has(h));
+    if (!live) throw new StoppingError(target);
   }
 
   /** What runs on the stack now, for the page; null when nothing does. */

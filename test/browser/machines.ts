@@ -235,7 +235,7 @@ for (const w of WIDTHS) {
           await shot(page, `add-machine-command-${theme === 'daylight' ? 'light' : 'dark'}`, w);
           await good(page, `the command ${theme}`);
         }
-        end = new LinkHelper({ key: parsed, dataDir: garden.dir, version: '0.4.0', fetch: garden.fetch });
+        end = new LinkHelper({ key: parsed, dataDir: garden.dir, version: '0.4.0', fetch: garden.fetch, changed: garden.changed });
         void end.dial();
         await page.getByTestId('joined').waitFor();
         await page.getByRole('button', { name: 'Close', exact: true }).last().click();
@@ -337,6 +337,22 @@ for (const w of WIDTHS) {
         });
         start = async () => (setTimeout(joined.leave, 200), PLACE);
         await page.getByRole('button', { name: 'Try again' }).click();
+        // Its link ends before the answer comes: what is under way stays on screen, and never the opposite.
+        for (let i = 0; main.link.list().find((m) => m.id === joined.id)?.state !== 'off'; i++) {
+          assert.ok(i < 100, 'its link never ended');
+          await page.waitForTimeout(50);
+        }
+        await page.waitForTimeout(1_000);
+        await page.getByRole('button', { name: 'Removing…' }).waitFor();
+        await page.getByText('This takes up to about 20 seconds').waitFor();
+        await page.getByText('Quietus removes its own container on cellar, and nothing else.').waitFor();
+        assert.equal(await page.getByText('its helper stays there').count(), 0);
+        for (const theme of ['daylight', 'sisyphus']) {
+          await page.evaluate((t) => (document.documentElement.setAttribute('data-theme', t), document.documentElement.classList.toggle('dark', t !== 'daylight')), theme);
+          await page.waitForTimeout(400);
+          await shot(page, `remove-machine-busy-${theme === 'daylight' ? 'light' : 'dark'}`, w);
+          await good(page, `removing ${theme}`);
+        }
         await page.getByText('cellar is removed, and its helper is gone.').waitFor();
         await page.getByText('Its data folder and backups stay on cellar').waitFor();
         await shot(page, 'remove-machine-done', w);

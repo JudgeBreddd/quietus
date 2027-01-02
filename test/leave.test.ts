@@ -5,14 +5,17 @@ import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { DockerClient, RemovalUnsureError, type SelfProbe } from '../src/server/docker.js';
 import { markFromLink } from '../src/server/levels.js';
-import { LEAVE_PAUSE_MS, LEAVE_TRY_MS } from '../src/server/link/own.js';
-import { OperationConflictError } from '../src/server/locks.js';
+import { LEAVE_END_MS, LEAVE_PAUSE_MS } from '../src/server/link/own.js';
+import { OperationConflictError, StoppingError } from '../src/server/locks.js';
+import type { BackupRecord } from '../src/shared/types.js';
 import { guessAddress, joinCommand, plainFolder, removeCommand } from '../src/shared/add-machine.js';
 import { tmpDir } from './helpers/tmp.js';
 import { wholeApp } from './helpers/whole-app.js';
 
 const ID = 'ab12'.repeat(16);
 const KEY = 'made-up-key';
+/** The container that takes the helper away. */
+const TAKER = 'ef56'.repeat(16);
 const UNTIL = Date.now() + 60_000;
 const PROBE: SelfProbe = { inContainer: true, selfId: ID, hostname: 'x' };
 
@@ -35,13 +38,15 @@ const own = (over: Partial<Inspect> = {}): Inspect => ({
 class Recorded extends DockerClient {
   readonly cli: string[][] = [];
   readonly asked: string[] = [];
+  /** What the CLI does, by its first word; it throws to fail. */
+  on: Record<string, () => string> = {};
   constructor(private readonly me: Inspect, socket = '/var/run/docker.sock') {
     super(socket, () => []);
   }
   override inspectContainer = async (id: string): Promise<Inspect> => (this.asked.push(id), this.me);
   protected override async runDocker(args: string[]): Promise<{ stdout: string; stderr: string }> {
     this.cli.push(args);
-    return { stdout: '', stderr: '' };
+    return { stdout: this.on[args[0]!]?.() ?? (args[0] === 'run' ? `${TAKER}\n` : ''), stderr: '' };
   }
 }
 
@@ -61,8 +66,10 @@ describe('a helper removes its own container', () => {
     const d = new Recorded(withData(own()));
     assert.deepEqual(await d.startOwnRemoval(UNTIL, KEY, PROBE), { container: 'quietus', dataFolder: '/srv/quietus/data' });
     assert.deepEqual(d.asked, [ID]);
-    assert.equal(d.cli.length, 1);
     const args = d.cli[0]!;
+    const name = args[args.indexOf('--name') + 1]!;
+    assert.match(name, /^quietus-leave-[0-9a-f]{8}$/);
+    assert.deepEqual(d.cli.slice(1), [['rename', TAKER, `${name}-go`]], 'it may begin only once Docker said that it runs');
     assert.deepEqual(args.slice(-6), ['--entrypoint', 'node', 'sha256:own', 'dist/server/link/take-away.js', ID, String(UNTIL)]);
     assert.deepEqual(args.filter((a) => a.includes('src=')), ['type=bind,src=/run/user/1000/docker.sock,dst=/var/run/docker.sock']);
     for (const no of ['-v', '--volume', '--volumes-from', '--privileged', '--cap-add', '--pid']) assert.ok(!args.includes(no), no);
@@ -78,6 +85,8 @@ describe('a helper removes its own container', () => {
     ['Docker answers with another id', () => withData(own({ Id: 'cd34'.repeat(16) })), PROBE, /may be another one/],
     ['its data is in the container', () => own(), PROBE, /would go with it/],
     ['its backups are in the container', () => withData(own({ Mounts: own().Mounts!.filter((m) => m.Destination !== '/backups') })), PROBE, /would go with it/],
+    ['its data is in memory', () => withData(own({ Mounts: own().Mounts!.map((m) => (m.Destination === '/data' ? { Type: 'tmpfs', Source: '', Destination: '/data' } : m)) })), PROBE, /would go with it/],
+    ['Docker deletes it when it stops, and its volumes too', () => withData(own({ HostConfig: { AutoRemove: true }, Mounts: own().Mounts!.map((m) => (m.Destination === '/backups' ? { Type: 'volume', Name: 'x', Source: '/v/x', Destination: '/backups' } : m)) })), PROBE, /--rm/],
     ['the socket is not mounted', () => withData(own({ Mounts: own().Mounts!.slice(1) })), PROBE, /another way than a mounted socket/],
     ['it reaches Docker over the network', () => withData(own()), PROBE, /another way than a mounted socket/, 'tcp://proxy:2375'],
   ];
@@ -89,39 +98,78 @@ describe('a helper removes its own container', () => {
       assert.deepEqual(d.cli, []);
     });
 
-  it('says when Docker did not tell whether it started', async (t) => {
+  const fails = (why: string) => (): never => {
+    throw new Error(why);
+  };
+  const broken = (t: TestContext, on: Recorded['on']) => {
     folders(t);
-    class Silent extends Recorded {
-      protected override runDocker = async (): Promise<never> => {
-        throw new Error('timed out');
-      };
-    }
-    await assert.rejects(new Silent(withData(own())).startOwnRemoval(UNTIL, KEY, PROBE), (e) => e instanceof RemovalUnsureError && /timed out/.test(e.message));
+    const d = new Recorded(withData(own()));
+    d.on = on;
+    return { d, gone: d.startOwnRemoval(UNTIL, KEY, PROBE).then(() => assert.fail('it said yes'), (e: unknown) => e as Error) };
+  };
+  for (const [what, rm] of [['goes', () => ''], ['was never there', fails('Error response from daemon: No such container: x')]] as const)
+    it(`a start that failed or timed out: its container is removed by its own name, and when that one ${what}, nothing will happen`, async (t) => {
+      const { d, gone } = broken(t, { run: fails('timed out'), rm });
+      const e = await gone;
+      assert.ok(!(e instanceof RemovalUnsureError) && /timed out/.test(e.message));
+      const run = d.cli[0]!;
+      assert.deepEqual(d.cli.slice(1), [['rm', '-f', run[run.indexOf('--name') + 1]!]]);
+    });
+  it('a go that failed or timed out: its container is removed by its id, whatever its name is by then', async (t) => {
+    const { d, gone } = broken(t, { rename: fails('timed out') });
+    assert.ok(!((await gone) instanceof RemovalUnsureError));
+    assert.deepEqual(d.cli.at(-1), ['rm', '-f', TAKER]);
+  });
+  it('says so when its container could not be removed either', async (t) => {
+    const both: Array<Recorded['on']> = [{ run: fails('timed out'), rm: fails('timed out') }, { rename: fails('timed out'), rm: fails('removal is already in progress') }];
+    for (const on of both) assert.ok((await broken(t, on).gone) instanceof RemovalUnsureError);
   });
 });
 
 describe('the container that takes it away', () => {
-  const run = (t: TestContext, args: string[], docker: string) => {
+  const run = (t: TestContext, args: string[], docker: string, go = true) => {
     const dir = tmpDir(t, 'q-take-');
-    fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\n${docker}\n`, { mode: 0o755 });
+    const named = `case "$1" in container) echo "/quietus-leave-0a1b2c3d${go ? '-go' : ''}"; exit 0;; esac`;
+    fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\n${named}\n${docker}\n`, { mode: 0o755 });
+    const began = Date.now();
     const res = spawnSync(process.execPath, ['--import', 'tsx', 'src/server/link/take-away.ts', ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    return { status: res.status, calls: fs.existsSync(`${dir}/calls`) ? fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') : [] };
+    const calls = fs.existsSync(`${dir}/calls`) ? fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') : [];
+    return { status: res.status, ended: Date.now(), ms: Date.now() - began, calls, did: calls.filter((c) => !c.startsWith('container ')) };
   };
+  const pick = ({ status, did }: ReturnType<typeof run>) => ({ status, did });
+  const soon = (ms: number) => String(Date.now() + ms);
+
   it('stops and removes that one id, without force and without its volumes', (t) => {
-    assert.deepEqual(run(t, [ID, String(UNTIL)], 'exit 0'), { status: 0, calls: [`stop -t 15 ${ID}`, `rm ${ID}`] });
+    assert.deepEqual(pick(run(t, [ID, soon(60_000)], 'exit 0')), { status: 0, did: [`stop -t 15 ${ID}`, `rm ${ID}`] });
   });
   it('tries three times, never removes one that did not stop, and says it failed', (t) => {
-    const r = run(t, [ID, String(UNTIL)], '[ "$1" = stop ] && exit 1; exit 0');
-    assert.deepEqual(r, { status: 1, calls: Array.from({ length: 3 }, () => `stop -t 15 ${ID}`) });
+    assert.deepEqual(pick(run(t, [ID, soon(60_000)], '[ "$1" = stop ] && exit 1; exit 0')), { status: 1, did: Array.from({ length: 3 }, () => `stop -t 15 ${ID}`) });
   });
-  it('does nothing once its time is over, also when Docker started it late', (t) => {
-    assert.deepEqual(run(t, [ID, String(Date.now() - 1)], 'exit 0'), { status: 1, calls: [] });
+  it('does nothing without the go of the helper, and ends', (t) => {
+    const r = run(t, [ID, soon(6_000)], 'exit 0', false);
+    assert.deepEqual(pick(r), { status: 1, did: [] });
+    assert.ok(r.calls.length > 0);
+  });
+  it('asks Docker nothing once its time is over, also when it was started late', (t) => {
+    assert.deepEqual(run(t, [ID, soon(-1)], 'exit 0').calls, []);
+  });
+  it('with a Docker that hangs: nothing goes out after the end, and it has ended by then', (t) => {
+    const end = Date.now() + 26_000;
+    const r = run(t, [ID, String(end)], 'exec sleep 90');
+    assert.deepEqual(pick(r), { status: 1, did: [`stop -t 15 ${ID}`] });
+    assert.ok(r.ended < end + 4_000, `${r.ended - end} ms past its end`);
   });
   it('takes nothing but one full id and a time', (t) => {
     const u = String(UNTIL);
-    for (const bad of [[], [ID], ['quietus', u], [ID.slice(0, 12), u], [`${ID}0`, u], [ID, ID], [ID, u, ID], ['-f', u], [ID.toUpperCase(), u], [ID, ''], [ID, 'never']]) assert.deepEqual(run(t, bad, 'exit 0'), { status: 2, calls: [] }, bad.join(' '));
+    for (const bad of [[], [ID], ['quietus', u], [ID.slice(0, 12), u], [`${ID}0`, u], [ID, ID], [ID, u, ID], ['-f', u], [ID.toUpperCase(), u], [ID, ''], [ID, 'never']]) {
+      const { status, calls } = run(t, bad, 'exit 0');
+      assert.deepEqual({ status, calls }, { status: 2, calls: [] }, bad.join(' '));
+    }
   });
 });
+
+/** A backup that is due for a trial, and whose files are gone. */
+const stored = (dir: string): BackupRecord => ({ id: 'b1', stackName: 'app', driver: 'volume-tar', backend: 'zstd', fromTag: '1', location: path.join(dir, 'gone', 'manifest.json'), sizeBytes: 1, createdAt: '2026-01-01T00:00:00.000Z', verified: true });
 
 describe('what a helper does when it is asked to go', () => {
   const helper = (t: TestContext, start: () => Promise<{ container: string; dataFolder: string }> = async () => ({ container: 'quietus', dataFolder: '/d' })) => {
@@ -186,8 +234,60 @@ describe('what a helper does when it is asked to go', () => {
     await h.locks.withStackLock('app', 'update', async () => undefined);
   });
 
-  it('the last try begins early enough to end within the pause', () => {
-    assert.ok(LEAVE_TRY_MS + 15_000 + 5_000 < LEAVE_PAUSE_MS);
+  it('the last stop has its 15 seconds within the pause', () => {
+    assert.ok(LEAVE_END_MS + 15_000 <= LEAVE_PAUSE_MS);
+  });
+
+  it('starts no scheduled backup and tries out no stored one in the pause, and both after it', async (t) => {
+    const h = helper(t);
+    h.db.updateStack('app', { backupSchedule: 'every-12h' });
+    const backup = t.mock.method(h.backups, 'createBackup', async () => null);
+    h.db.addBackup(stored(h.dir));
+    await h.leave();
+    await h.backups.runDueScheduledBackups();
+    assert.equal(backup.mock.callCount(), 0);
+    assert.equal(await h.backups.proveOneDue(), null);
+    assert.equal(h.db.listBackups('app')[0]?.proof, undefined);
+    t.mock.method(Date, 'now', () => new Date().getTime() + 91_000);
+    await h.backups.runDueScheduledBackups();
+    assert.equal(backup.mock.callCount(), 1);
+    assert.equal((await h.backups.proveOneDue())?.state, 'failed');
+  });
+
+  it('refuses while a stored backup is being tried out', async (t) => {
+    const h = helper(t);
+    h.db.addBackup(stored(h.dir));
+    let done = (): void => undefined;
+    const held = new Promise<void>((r) => (done = r));
+    let reached = (): void => undefined;
+    const under = new Promise<void>((r) => (reached = r));
+    // Its files are gone, so the trial fails; its alert holds it open.
+    h.backups.alert = async () => (reached(), held);
+    const trial = h.backups.proveOneDue();
+    await under;
+    assert.equal((await h.leave()).body.error, 'helper-busy');
+    assert.equal(h.started(), 0);
+    done();
+    await trial;
+    assert.equal((await h.leave()).status, 200);
+  });
+
+  it('a step left over from ended work starts nothing in the pause; work that runs may still take a second lock', async (t) => {
+    const h = helper(t);
+    let go = (): void => undefined;
+    const later = new Promise<void>((r) => (go = r));
+    let left: Promise<unknown> = Promise.resolve();
+    await h.locks.withStackLock('app', 'update', async () => {
+      left = later.then(() => h.locks.withStackLock('other', 'update', async () => 'started'));
+      left.catch(() => undefined);
+    });
+    await h.locks.withStackLock('app', 'update', async () => {
+      h.locks.pause(60_000);
+      assert.equal(await h.locks.withStackLock('second', 'backup', async () => 'ran'), 'ran');
+      assert.equal(await h.locks.withGlobalLock('x', 'x', async () => 'ran'), 'ran');
+    });
+    go();
+    await assert.rejects(left, StoppingError);
   });
 
   it('a main Quietus has no such address', async (t) => {

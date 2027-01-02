@@ -90,7 +90,7 @@ function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: He
   const dataDir = o.dataDir ?? whole?.dir ?? tmpDir(t, 'quietus-helper-');
   const parsed = joinKey({ QUIETUS_JOIN: key }, dataDir);
   assert.ok(parsed);
-  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), ...(o.ping ? { ping: o.ping } : {}) });
+  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), changed: () => whole?.events.broadcast('state', {}), ...(o.ping ? { ping: o.ping } : {}) });
   t.after(() => helper.close());
   void helper.dial();
   return { helper, dataDir, db: whole?.db, whole };
@@ -696,6 +696,44 @@ describe('removing a machine and its helper', () => {
     }, 'everything', { leave: 4_000, gone: 2_500 });
     assert.equal((await leave()).status, 502);
     assert.equal(await m.stateOf(id), 'connected');
+  });
+
+  it('a link that is away for 6 seconds and comes back is not a removal either, with the real time it must stay away', async (t) => {
+    const m = await mainOne(t, { times: { leave: 12_000 } });
+    const { id, key } = await m.add('attic');
+    const dataDir = tmpDir(t, 'quietus-helper-');
+    let again: NodeJS.Timeout | undefined;
+    t.after(() => clearTimeout(again));
+    const first: ReturnType<typeof helperOn> = helperOn(t, key, {
+      dataDir,
+      fetch: () => {
+        setTimeout(() => first.helper.close(), 100);
+        again = setTimeout(() => helperOn(t, key, { dataDir, fetch: () => Response.json({}) }), 6_000);
+        return Response.json(place);
+      },
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const res = await m.ask('POST', `/api/machines/${id}/leave`);
+    assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [502, 'helper-still-there']);
+    assert.equal(await m.stateOf(id), 'connected');
+  });
+
+  it('a page that is open for a helper hears that its level changed, and nothing when it did not', async (t) => {
+    const { m, id } = await two(t, async () => place);
+    const stop = new AbortController();
+    t.after(() => stop.abort());
+    const res = await m.ask('GET', `/api/m/${id}/events`, undefined, {}, stop.signal);
+    let got = '';
+    const reader = res.body!.getReader();
+    void (async () => {
+      for (let b = await reader.read(); !b.done; b = await reader.read()) got += Buffer.from(b.value).toString('utf8');
+    })().catch(() => undefined);
+    await until('the line is open', () => got !== '' || res.ok);
+    await m.ask('PUT', '/api/machines/addresses', { addresses: [`127.0.0.1:${m.port}`] });
+    await wait(300);
+    assert.doesNotMatch(got, /event: state/);
+    assert.equal((await m.ask('PATCH', `/api/machines/${id}`, { level: 'watch' })).status, 200);
+    await until('the state event', () => /event: state/.test(got), 3_000);
   });
 
   it('a helper that cannot start it says why, stays in the list and works on', async (t) => {
