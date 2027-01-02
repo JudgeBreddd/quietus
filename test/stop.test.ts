@@ -62,6 +62,29 @@ describe('when Docker asks Quietus to stop', () => {
     assert.equal(gone, true);
   });
 
+  it('no scheduled backup begins after it', async (t) => {
+    const dir = tmpDir(t, 'quietus-stop-');
+    const db = new QuietusDB(path.join(dir, 'q.db'));
+    db.upsertDiscoveredContainers(['one', 'two'].map((n) => makeContainer({ name: n, stackName: n, serviceName: n, composeFile: path.join(dir, n, 'docker-compose.yml') })));
+    for (const n of ['one', 'two']) db.updateStack(n, { backupSchedule: 'every-12h' });
+    const begun = (stop: boolean) => {
+      const docker = new UnlockedFakeDocker();
+      const backups = new BackupManager(db, docker, path.join(dir, 'backups'));
+      const tried: string[] = [];
+      t.mock.method(backups, 'createBackup', async (s: { name: string }) => {
+        tried.push(s.name);
+        // Docker asks in the middle of the first one.
+        if (stop) backups.stopScheduler();
+        throw new Error('not in this test');
+      });
+      t.mock.method(console, 'error', () => undefined);
+      return backups.runDueScheduledBackups().then(() => tried);
+    };
+    assert.deepEqual(await begun(true), ['one']);
+    for (const n of ['one', 'two']) db.updateStack(n, { lastScheduledBackupAt: null });
+    assert.deepEqual(await begun(false), ['one', 'two']);
+  });
+
   it("the longest wait is inside Docker's 10 seconds", () => assert.ok(STOP_WAIT_MS <= 8_000));
 
   it('an update that takes longer is cut, and the next start finds it marked as cut off, never as done', async (t) => {

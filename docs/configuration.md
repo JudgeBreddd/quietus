@@ -26,7 +26,7 @@ Most settings are in the app. These are the ones that live in the container's en
 
 ## Stopping Quietus
 
-When Docker asks it to stop, Quietus starts nothing new. Idle, it stops at once. If it is working on an app, it takes up to 8 seconds to finish. Work that needs longer is cut off, and the next start reports it. A `stop_grace_period` under 10 seconds in your compose file shortens that time.
+When Docker asks it to stop, Quietus starts nothing new. Idle, it stops at once. If it is working on an app, it takes up to 8 seconds to finish. Work that needs longer is cut off, and the next start reports it. A `stop_grace_period` under 10 seconds in your compose file shortens that time; a longer one does not extend it.
 
 ## Finding updates
 
