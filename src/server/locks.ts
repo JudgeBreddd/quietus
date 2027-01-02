@@ -19,9 +19,9 @@ export class OperationConflictError extends Error {
 
 /** Docker asked Quietus to stop, or this helper is being removed: nothing new starts. Callers treat it as any other busy stack. */
 export class StoppingError extends OperationConflictError {
-  constructor(target: string, leaving = false) {
+  constructor(target: string, leaving: false | 'removed' | 'updated' = false) {
     super(target, 'stopping');
-    this.message = leaving ? 'This helper may be about to be removed, so nothing new starts. If it is still there in a minute and a half, try again.' : 'Quietus is stopping, so nothing new starts. Try again when it is back.';
+    this.message = leaving ? `This helper ${leaving === 'removed' ? 'may be about to be removed' : 'is being updated'}, so nothing new starts. If it is still there in a minute and a half, try again.` : 'Quietus is stopping, so nothing new starts. Try again when it is back.';
     this.name = 'StoppingError';
   }
 }
@@ -58,14 +58,16 @@ export class OperationLockManager {
   }
 
   private pausedUntil = 0;
+  private pausedFor: 'removed' | 'updated' = 'removed';
 
   /** For the next `ms` no operation starts, as after refuseNew; then it goes on by itself. 0 ends it now. */
-  pause(ms: number): void {
+  pause(ms: number, why: 'removed' | 'updated' = 'removed'): void {
     this.pausedUntil = Date.now() + ms;
+    this.pausedFor = why;
   }
 
-  paused(): boolean {
-    return Date.now() < this.pausedUntil;
+  paused(): false | 'removed' | 'updated' {
+    return Date.now() < this.pausedUntil && this.pausedFor;
   }
 
   /** How many operations run now. */
@@ -77,7 +79,7 @@ export class OperationLockManager {
     if (!this.stopping && !this.paused()) return;
     // Only work that still runs: a step left over from work that ended holds nothing any more.
     const live = [...this.stackLocks.values()].some((h) => this.held.getStore()?.has(h));
-    if (!live) throw new StoppingError(target, !this.stopping);
+    if (!live) throw new StoppingError(target, !this.stopping && this.pausedFor);
   }
 
   /** What runs on the stack now, for the page; null when nothing does. */

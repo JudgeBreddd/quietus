@@ -238,6 +238,15 @@ describe('what a helper does when it is asked to go', () => {
     assert.equal(h.started(), 0);
   });
 
+  it('refuses while this helper is replaced by a newer version, and says so', async (t) => {
+    const h = helper(t);
+    h.locks.pause(60_000, 'updated');
+    const res = await h.leave();
+    assert.deepEqual([res.status, res.body.error], [409, 'helper-busy']);
+    assert.match(res.body.message ?? '', /being updated now.*Nothing was removed/);
+    assert.equal(h.started(), 0);
+  });
+
   it('starts nothing new once it said yes, and asks Docker only once', async (t) => {
     const h = helper(t);
     assert.equal((await h.leave()).status, 200);

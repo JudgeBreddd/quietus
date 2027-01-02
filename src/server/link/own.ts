@@ -32,7 +32,9 @@ export function ownRoutes(d: OwnDeps): Hono {
 
   /** Takes nothing from the request: what goes is the container this process runs in. */
   r.post('/helper/leave', async (c) => {
-    if (d.locks.paused()) return c.json({ error: 'helper-leaving', message: 'A removal of this helper was started just now. If it is still there in a minute and a half, it works on, and you can try again.' }, 409);
+    const paused = d.locks.paused();
+    if (paused === 'updated') return c.json({ error: 'helper-busy', message: 'This helper is being updated now. Wait a few minutes, then try again. Nothing was removed.' }, 409);
+    if (paused) return c.json({ error: 'helper-leaving', message: 'A removal of this helper was started just now. If it is still there in a minute and a half, it works on, and you can try again.' }, 409);
     if (d.locks.running() > 0 || d.backups.working) {
       const on = d.locks.heldStacks();
       return c.json({ error: 'helper-busy', message: `Quietus is working there now${on.length ? ` (${on.join(', ')})` : ''}. Wait until that is done, then try again. Nothing was removed.` }, 409);

@@ -45,6 +45,8 @@ export interface HelperDeps {
   fetch: (req: Request) => Response | Promise<Response>;
   /** Tells the pages open for this machine that something changed. */
   changed: () => void;
+  /** Told when the link stands and when it ended. */
+  linked?: (on: boolean) => void;
   /** How often the main one is asked for a sign of life, and after how long without one the link ends; only a test sets it. */
   ping?: [every: number, dead: number];
 }
@@ -139,7 +141,9 @@ export class LinkHelper {
         this.tries = 1;
         wait = 1_000;
         this.say('connected to the main Quietus');
+        this.d.linked?.(true);
         await new Promise<void>((r) => (s.destroyed ? r() : s.once('close', () => r())));
+        this.d.linked?.(false);
         this.say('the connection ended; trying again');
         break;
       } catch (e) {

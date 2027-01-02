@@ -93,6 +93,40 @@ A helper's log says why it can't connect.
 
 Over the API, `POST /api/machines/<id>/leave` removes the helper and the machine, and `DELETE /api/machines/<id>` only takes it off the list and ends its connection.
 
+## How a helper gets a newer version
+
+> The helper can do this from this version on. Nothing asks it to yet: the main one does that in a later version.
+
+A helper is replaced by a container of the newer version. Its apps keep running.
+
+1. The helper downloads Quietus's own image, by its exact digest, and checks the version and the kind of machine it is for. It makes the new container and does not start it.
+2. A second container, made of the old image, takes over. It has the Docker socket and the helper's own data folder, and no network.
+3. It stops the old helper, copies the database and checks the copy. Then it starts the new version.
+4. The new version stays once its connection to the main one has stood for 10 seconds. If that takes longer than 2 minutes, or if it stops or never starts, the old version comes back with its database as it was.
+
+- **A power cut is no problem.** Every step is written down first. After the restart the update is finished or taken back.
+- **A version that failed** is remembered with the reason, and the helper does not try it again by itself. A repaired image has another digest, so that one is tried.
+- **The copy of the database** stays in `link/swap/before.db` in the data folder until the next update that works.
+- **It waits** while an update, a backup or a restore runs there. During its own update the helper starts nothing new.
+- **Your settings are copied:** mounts, environment, labels, ports, networks with their names and fixed addresses, host name, restart rule, limits, rights, devices, DNS and logging. What the old image set itself comes from the new image instead.
+
+**The helper stays as it is, and says why,** when:
+
+- its container has a setting this version does not know how to copy;
+- it was started with `--rm`, uses the network or the volumes of another container, or has data on a volume without a name;
+- it does not run `ghcr.io/judgebreddd/quietus`, or reaches Docker by another way than a mounted socket;
+- its data folder is a folder inside a volume, or something else is mounted in it;
+- the disk has no room for the image and two copies of the database, with 256 MB to spare;
+- the machine is set to "Watch only".
+
+**Good to know**
+
+- If you started the helper from a compose file, the file still names the old version. Change it there too, or the next `docker compose up` brings the old one back.
+- A fixed MAC address on a network is not kept, because Docker does not show whether you or Docker chose it.
+- The images of older versions stay. `docker image prune -a` removes what no container uses.
+- The digest proves that the image is the one that was asked for. Quietus does not check a signature.
+- A rootless Docker was not tested.
+
 ## How the link is protected
 
 - The helper opens the connection, so its machine opens no port. The main one takes it on the port it already has.

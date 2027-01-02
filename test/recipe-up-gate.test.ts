@@ -363,9 +363,14 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     }
     // mounts.ts: only the overlay's upper folder name.
     for (const l of code('server/rehearsal/mounts.ts').split('\n').filter((x) => UP.test(x))) assert.match(l, /path\.join\(base, 'up'\)/, l);
-    // No other way to make a container from an image: no compose create/run, no Engine API /containers/create.
+    // No other way to make a container from an image: no compose create/run, and Engine API /containers/create in one place.
     assert.deepEqual(files.filter((f) => /compose\([^)]*['"`](create|run)['"`]/.test(code(f))), []);
-    assert.deepEqual(where(/containers\/create/), []);
+    // 0.4.0: a helper makes its own next version: one call, from one file, always with Quietus's own image by its digest.
+    assert.deepEqual(where(/containers\/create/), ['server/docker.ts']);
+    assert.equal([...code('server/docker.ts').matchAll(/containers\/create/g)].length, 1);
+    assert.deepEqual(where(/createContainer\(/), ['server/docker.ts', 'server/link/update.ts']);
+    assert.deepEqual([...code('server/link/update.ts').matchAll(/createContainer\([^\n]*/g)].map((m) => m[0]), ['createContainer(s.newName, body);']);
+    assert.match(code('server/link/update.ts'), /const image = `\$\{HELPER\.image\}@\$\{digest\}`;\s+const body = nextContainer\(old, oldImage\.Config \?\? \{\}, image\);/);
     // Round 5 P3-2: ANY 'run' / 'create' literal, wherever it sits (an args array kept in a variable, a runDocker(['compose',
     // ..., 'run']), a `docker run`), is one of these lines: Quietus's own helper containers and networks, and the shadow
     // dry-run's isolated copy. None is a compose run/create of a stack service.
@@ -377,7 +382,7 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     // both Quietus's own image.
     // 0.4.0: and the one that removes a helper's own container (startOwnRemoval).
     // backup-proof.ts: U03's throwaway database a backup is loaded into, with no network.
-    assert.deepEqual(runs, { 'server/backup-proof.ts': 1, 'server/backups.ts': 1, 'server/docker.ts': 3, 'server/moves/engine.ts': 1, 'server/moves/session.ts': 1, 'server/moves/source.ts': 1, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
+    assert.deepEqual(runs, { 'server/backup-proof.ts': 1, 'server/backups.ts': 1, 'server/docker.ts': 3, 'server/link/update.ts': 1, 'server/moves/engine.ts': 1, 'server/moves/session.ts': 1, 'server/moves/source.ts': 1, 'server/rehearsal/helper.ts': 2, 'server/rehearsal/runner.ts': 1, 'server/sandbox.ts': 3, 'server/shadow.ts': 2 });
     for (const f of Object.keys(runs)) for (const l of runLines(f)) assert.doesNotMatch(l, /compose/, `${f}: ${l}`);
     // 0.3.0: the app's own export, the agent's bench and the old Postgres on a copy: none has a network.
     for (const f of ['engine', 'session', 'source']) for (const l of runLines(`server/moves/${f}.ts`)) assert.match(l, /'run', .*'--network', 'none'/, l);
@@ -385,6 +390,8 @@ describe('round 3 P1-1: no route recreates a service with a recipe onto another 
     assert.equal(dockerRuns.filter((l) => /'run', '--rm', '--name', name, '--label', 'quietus\.helper=resolve'/.test(l)).length, 1, dockerRuns.join('\n'));
     assert.equal(dockerRuns.filter((l) => /'--label', `quietus\.helper=\$\{role\}`, '--network', 'none'/.test(l)).length, 1, dockerRuns.join('\n'));
     assert.equal(dockerRuns.filter((l) => /'run', .*'--pull', 'never', .*'quietus\.helper=leave', .*'--network', 'none'/.test(l)).length, 1, dockerRuns.join('\n'));
+    // 0.4.0: the container that swaps a helper for its next version: the old image, no network, and not --rm.
+    assert.match(runLines('server/link/update.ts')[0] ?? '', /'run', '-d', '--restart', 'unless-stopped', '--pull', 'never', .*SWAP_KIND.*'--network', 'none'/);
     assert.match(runLines('server/backup-proof.ts')[0] ?? '', /'--label', 'quietus\.helper=proof', .*'--network', 'none'/);
     assert.match(runLines('server/backups.ts')[0] ?? '', /'--label', RESTORE_HELPER_LABEL, .*'--network', 'none'/);
     // C01-ui P3-7: a whole command in one string or template ("docker compose run ...", `docker run ${x}`) is caught

@@ -75,9 +75,29 @@ export function selfProbe(): SelfProbe {
 
 type MountCheckResult = { ok: true; warning?: string } | { ok: false; message: string };
 
+/** What a helper knows of its own container. */
+export interface OwnHelper extends HelperPlace {
+  id: string;
+  image: string;
+  /** The mounted Docker socket, as the machine names it; null: it reaches Docker another way. */
+  socket: string | null;
+  /** Its data and backups are outside the container. */
+  outside: boolean;
+  volumesGo: boolean;
+  /** What to mount to get exactly its data folder; missing when that cannot be said. */
+  data?: { type: 'bind' | 'volume'; source: string } | undefined;
+}
+
+/** The mount that holds the data folder, cut down to that folder. A folder inside a volume cannot be mounted alone. */
+function ownData(m: { Type?: string; Name?: string; Source?: string; Destination?: string }): OwnHelper['data'] {
+  const inside = path.posix.relative(m.Destination ?? '', sandboxDataDir());
+  if (m.Type === 'volume') return inside || !m.Name ? undefined : { type: 'volume', source: m.Name };
+  return m.Source ? { type: 'bind', source: path.posix.join(m.Source, inside) } : undefined;
+}
+
 /** Ephemeral containers (dev space, sandboxes, rehearsal copies) never show in the stack list or events. */
 export function isHiddenContainer(name: string, labels: Record<string, string>): boolean {
-  return /^(dev-space-|quietus-sandbox-|quietus-shadow-|quietus-restore-|quietus-resolve-|qreh-)/.test(name) || 'quietus.rehearsal' in labels || 'quietus.helper' in labels;
+  return /^(dev-space-|quietus-sandbox-|quietus-shadow-|quietus-restore-|quietus-resolve-|quietus-next-|quietus-before-|qreh-)/.test(name) || 'quietus.rehearsal' in labels || 'quietus.helper' in labels;
 }
 
 /** Compose global flags that take a value, so the verb is found after them (`--profile x up`). */
@@ -649,14 +669,15 @@ export class DockerClient {
    * R05/R07: removes the helpers a crash left behind, by the label quietus.helper (any value: restore, measure,
    * archive, resolve, proof); returns how many. Only this Quietus's own (owner label, sandbox.ts helperOwnerLabel) and the
    * ones without an owner label, which a version before the label made. A helper another Quietus on this host
-   * started is never touched: it may be that one's running restore.
+   * started is never touched: it may be that one's running restore. Nor is one that swaps this helper for a newer version
+   * (link/update.ts looks after those): the new version starts while it still runs.
    */
   async removeRestoreHelpers(owner: string): Promise<number> {
     const { stdout } = await this.runDocker(['ps', '-a', '--filter', 'label=quietus.helper', '--format', `{{.ID}} {{.Label "${HELPER_OWNER_LABEL}"}} {{.Label "quietus.helper"}}`], 30_000);
     const mine = stdout
       .split('\n')
       .map((l) => l.trimEnd().split(' '))
-      .filter(([id, of]) => id && (!of || of === owner));
+      .filter(([id, of, kind]) => id && (!of || of === owner) && kind !== 'swap');
     // Only a proof's database (backup-proof.ts) takes its volume with it: the image made that one, and it holds a copy.
     const proofs = mine.filter(([, , kind]) => kind === 'proof').map(([id]) => id!);
     const others = mine.filter(([, , kind]) => kind !== 'proof').map(([id]) => id!);
@@ -683,7 +704,7 @@ export class DockerClient {
    * 0.4.0: the container this helper runs in, for "Remove machine". Its id comes from this process's own mounts. Those can
    * name another container (a shared network, a mounted Docker folder), so it must also hold this helper's own key.
    */
-  private async ownHelper(key: string | undefined, { inContainer, selfId }: SelfProbe): Promise<HelperPlace & { id: string; image: string; socket: string | null; outside: boolean; volumesGo: boolean }> {
+  async ownHelper(key = process.env.QUIETUS_JOIN, { inContainer, selfId }: SelfProbe = selfProbe()): Promise<OwnHelper> {
     if (!inContainer || !selfId || !/^[0-9a-f]{64}$/.test(selfId)) throw new Error('it cannot tell which container it runs in');
     const me = await this.inspectContainer(selfId);
     if (me.Id !== selfId || !key || !me.Config?.Env?.includes(`QUIETUS_JOIN=${key}`)) throw new Error('the container it found does not hold its key, so it may be another one');
@@ -701,10 +722,27 @@ export class DockerClient {
       container: me.Name.replace(/^\//, ''),
       dataFolder: (data?.Type === 'volume' ? data.Name : data?.Source) ?? 'inside its container',
       outside: Boolean(data && backups),
+      data: data && ownData(data),
       // Docker deletes such a container when it stops, and its unnamed volumes with it.
       volumesGo: me.HostConfig?.AutoRemove === true && (data?.Type === 'volume' || backups?.Type === 'volume'),
       socket: (socket && socket.Source) || null,
     };
+  }
+
+  /** All Docker says of one container, for a helper that makes its own next one. It holds the helper's key: never logged or sent. */
+  async inspectWhole(id: string): Promise<unknown> {
+    return this.request('GET', `/containers/${encodeURIComponent(id)}/json`);
+  }
+
+  async inspectImage(ref: string): Promise<unknown> {
+    return this.request('GET', `/images/${encodeURIComponent(ref)}/json`);
+  }
+
+  /** Makes a container and does not start it. */
+  async createContainer(name: string, body: unknown): Promise<string> {
+    const { Id } = await this.request<{ Id?: string }>('POST', `/containers/create?name=${encodeURIComponent(name)}`, body);
+    if (!Id || !/^[0-9a-f]{64}$/.test(Id)) throw new Error('Docker did not say which container it made');
+    return Id;
   }
 
   async ownPlace(key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {

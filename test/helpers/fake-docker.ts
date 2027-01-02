@@ -162,6 +162,10 @@ export class FakeDocker implements DockerApi {
   resolveOnHost: DockerApi['resolveOnHost'] = (...a) => this.run('resolveOnHost', a);
   /** What a helper knows of its own container; a test that reaches them says so. */
   ownPlace: DockerApi['ownPlace'] = (...a) => this.run('ownPlace', a);
+  ownHelper: DockerApi['ownHelper'] = (...a) => this.run('ownHelper', a);
+  inspectWhole: DockerApi['inspectWhole'] = (...a) => this.run('inspectWhole', a);
+  inspectImage: DockerApi['inspectImage'] = (...a) => this.run('inspectImage', a);
+  createContainer: DockerApi['createContainer'] = (...a) => this.run('createContainer', a);
   startOwnRemoval: DockerApi['startOwnRemoval'] = (...a) => this.run('startOwnRemoval', a);
   /** Without an override: null, the daemon did not say (only a read-only `/` is then let past the restore's neighbour check). */
   dockerRootDir: DockerApi['dockerRootDir'] = (...a) => {

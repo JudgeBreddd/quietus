@@ -85,12 +85,12 @@ async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; l
 }
 
 /** A helper with a real app, or with `fetch` as its app. */
-function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string; ping?: [number, number]; docker?: Partial<DockerApi> } = {}) {
+function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string; ping?: [number, number]; docker?: Partial<DockerApi>; linked?: (on: boolean) => void } = {}) {
   const whole = o.fetch ? null : wholeApp(t, { helper: true }, '', o.stack, undefined, o.docker);
   const dataDir = o.dataDir ?? whole?.dir ?? tmpDir(t, 'quietus-helper-');
   const parsed = joinKey({ QUIETUS_JOIN: key }, dataDir);
   assert.ok(parsed);
-  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), changed: () => whole?.events.broadcast('state', {}), ...(o.ping ? { ping: o.ping } : {}) });
+  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), changed: () => whole?.events.broadcast('state', {}), ...(o.ping ? { ping: o.ping } : {}), ...(o.linked ? { linked: o.linked } : {}) });
   t.after(() => helper.close());
   void helper.dial();
   return { helper, dataDir, db: whole?.db, whole };
@@ -148,6 +148,17 @@ describe('the key', () => {
     await until('it finds the restarted main one', async () => (await m.stateOf(id)) === 'connected');
   });
 
+  it('the helper notes that its link stands only once it was let in, and that it ended', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('attic');
+    const said: boolean[] = [];
+    helperOn(t, key, { linked: (on) => void said.push(on) });
+    await until('the helper notes it', async () => (await m.stateOf(id)) === 'connected' && said.length === 1);
+    assert.deepEqual(said, [true]);
+    m.link.close();
+    await until('the helper notes the end', () => said.length > 1);
+    assert.deepEqual(said, [true, false]);
+  });
   it('of two machines that use one key at the same moment, one joins and the other is told why', async (t) => {
     const log = logged(t);
     const m = await mainOne(t);
