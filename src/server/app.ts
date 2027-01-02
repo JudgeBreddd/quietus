@@ -41,7 +41,7 @@ import { enforceGuard, fileGuardNote, type GuardAction, guardStack, isProtected,
 import { IdempotencyCache, OperationConflictError, OperationLockManager } from './locks.js';
 import { HealthMonitor } from './monitor.js';
 import { BodyRefusedError, parseImportDoc, parseSettingsPatch } from './body-schemas.js';
-import { createOperatorApiRouter } from './operator-api.js';
+import { createOperatorApiRouter, withoutSecrets } from './operator-api.js';
 import { WorkQueueWorker } from './queue.js';
 import { dockerCli } from './rehearsal/helper.js';
 import { RecipeStore } from './rehearsal/recipe.js';
@@ -437,7 +437,7 @@ export function createApp(deps: AppDeps) {
   uiApi.get('/overview', (c) => {
     const body: OverviewResponse = {
       metrics: { ...db.getOverviewMetrics(), backupPileUp: backups.pileUp() },
-      unassigned: db.listStacks().filter((s) => s.tier === 'unassigned'),
+      unassigned: stacksFor(c, db.listStacks().filter((s) => s.tier === 'unassigned')),
       activeQueue: db.listQueue(10),
       recentLogs: db.listWorkLogs(15),
       backups: db.listBackups(),
@@ -505,6 +505,9 @@ export function createApp(deps: AppDeps) {
     ...(deps.briefingSandbox ? { runSandbox: deps.briefingSandbox } : {}),
   });
 
+  /** Over the link below "Everything", a stack goes without what can hold a secret. Every answer that carries one goes through here. */
+  const stacksFor = (c: Context, stacks: StackRecord[]): StackRecord[] => ((linkLevel(c) ?? 'everything') === 'everything' ? stacks : stacks.map(withoutSecrets));
+
   function stacksForUi(): StackRecord[] {
     const tags = db.getSettings().floatingTags;
     const lastUpdates = db.lastUpdates();
@@ -531,7 +534,7 @@ export function createApp(deps: AppDeps) {
   }
 
   uiApi.get('/stacks', (c) => {
-    const body: StacksResponse = { stacks: stacksForUi() };
+    const body: StacksResponse = { stacks: stacksFor(c, stacksForUi()) };
     return c.json(body);
   });
 
@@ -553,7 +556,7 @@ export function createApp(deps: AppDeps) {
       summary: `Synced Docker fleet (${db.listStacks().length} stacks discovered)`,
       details: null,
     });
-    return c.json({ ok: true, stacks: stacksForUi() });
+    return c.json({ ok: true, stacks: stacksFor(c, stacksForUi()) });
   });
 
   uiApi.patch('/stacks/:name', async (c) => {

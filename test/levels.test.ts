@@ -170,3 +170,32 @@ it('the work log says the main one did it', async (t) => {
   assert.equal((await h.link('everyday', 'POST', '/api/images/pin', { ref: 'busybox:1', pinned: true })).status, 200);
   assert.equal(h.db.listWorkLogs(5)[0]?.actorDetail, 'main');
 });
+
+describe('what a level below "Everything" is not shown', () => {
+  it('no stack answer and no template carries what can hold a password', async (t) => {
+    const h = helper(t);
+    h.db.updateStack('app', { customBackupCmd: 'dump MARKER', customRestoreCmd: 'load MARKER', httpProbeUrl: 'http://x/?t=MARKER', runbook: 'MARKER', tier: 'unassigned' });
+    const [first] = h.db.getStack('app')!.containers;
+    h.db.upsertDiscoveredContainers([{ ...first!, labels: { 'app.token': 'MARKER', plain: 'shown' }, envHints: { DB_PASSWORD: 'MARKER' } }]);
+    h.db.saveTemplate({ name: 'one', description: '', composeYaml: 'services: {} # MARKER', envTemplate: 'A=MARKER' });
+    for (const level of ['watch', 'everyday'] as const)
+      for (const [method, url] of [['GET', '/api/stacks'], ['GET', '/api/overview'], ['POST', '/api/stacks/sync'], ['GET', '/api/templates']] as const) {
+        const res = await h.link(level, method, url);
+        const text = await res.text();
+        assert.ok(!text.includes('MARKER'), `${method} ${url} at ${level}`);
+        if (url === '/api/templates') assert.equal(res.status, 403);
+        else if (method === 'GET') assert.match(text, /"plain":"shown"/, url);
+      }
+    assert.match(await (await h.link('everything', 'GET', '/api/stacks')).text(), /dump MARKER/);
+  });
+
+  it('the operator API answers no link at all, and says why', async (t) => {
+    const h = helper(t);
+    const routes = Object.keys(ROUTE_LEVELS).filter((r) => r.includes(' /api/v1/'));
+    assert.ok(routes.length > 8);
+    for (const route of routes) {
+      const [method, url] = route.split(' ') as [string, string];
+      assert.equal(await errorOf(await h.link('everything', method, concrete(url))), 'not-over-the-link', route);
+    }
+  });
+});
