@@ -108,20 +108,23 @@ function redactForKey(envLike: boolean, content: string): string {
 
 /** R19: stack fields that can carry a credential (a command with a password, a probe address with a token, free notes). */
 const SECRET_STACK_FIELDS = ['customBackupCmd', 'customRestoreCmd', 'httpProbeUrl', 'runbook'];
+/** The probe address can also be set by this label. */
 const hideSecretValues = (kv: Record<string, string>): Record<string, string> =>
-  Object.fromEntries(Object.entries(kv).map(([k, v]) => [k, SECRET_NAME_RE.test(k) ? '<REDACTED>' : v]));
+  Object.fromEntries(Object.entries(kv).map(([k, v]) => [k, SECRET_NAME_RE.test(k) || k === 'quietus.probe' ? '<REDACTED>' : v]));
 
 /**
- * R19: the stack a key is shown. Below full-access the fields above are left out, and a container label or env hint
- * whose name says secret keeps its name and loses its value. Every route that answers with a stack goes through here.
+ * A stack without what can hold a secret: the fields above are left out, and a container label or env hint whose name
+ * says secret keeps its name and loses its value.
  */
-function stackForKey(key: OperatorApiKeyRecord, stack: StackRecord): object {
-  if (hasScope(key, 'full-access')) return stack;
+export function withoutSecrets<T extends StackRecord>(stack: T): T {
   return {
     ...Object.fromEntries(Object.entries(stack).filter(([k]) => !SECRET_STACK_FIELDS.includes(k))),
     containers: stack.containers.map((ct) => ({ ...ct, labels: hideSecretValues(ct.labels), envHints: hideSecretValues(ct.envHints) })),
-  };
+  } as T;
 }
+
+/** R19: the stack a key is shown. Every route that answers with a stack goes through here. */
+const stackForKey = (key: OperatorApiKeyRecord, stack: StackRecord): StackRecord => (hasScope(key, 'full-access') ? stack : withoutSecrets(stack));
 
 /**
  * External Operator API (/api/v1/*) for the user's normal agents, CLI tools, and scripts.

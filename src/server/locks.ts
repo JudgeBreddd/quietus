@@ -17,6 +17,15 @@ export class OperationConflictError extends Error {
   }
 }
 
+/** Docker asked Quietus to stop: nothing new starts. Callers treat it as any other busy stack. */
+export class StoppingError extends OperationConflictError {
+  constructor(target: string) {
+    super(target, 'stopping');
+    this.message = 'Quietus is stopping, so nothing new starts. Try again when it is back.';
+    this.name = 'StoppingError';
+  }
+}
+
 interface StackHold {
   op: string;
   startedAt: number;
@@ -39,6 +48,22 @@ export class OperationLockManager {
     } catch (err) {
       console.error(`[quietus] telling the page about ${stackName} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  private stopping = false;
+
+  /** From now on no operation starts; one that runs may still take the locks it needs to finish. */
+  refuseNew(): void {
+    this.stopping = true;
+  }
+
+  /** How many operations run now. */
+  running(): number {
+    return this.stackLocks.size + this.globalLocks.size;
+  }
+
+  private mayStart(target: string): void {
+    if (this.stopping && !this.held.getStore()?.size) throw new StoppingError(target);
   }
 
   /** What runs on the stack now, for the page; null when nothing does. */
@@ -74,6 +99,7 @@ export class OperationLockManager {
    * caller that may already hold it uses withStackLockHeld.
    */
   async withStackLock<T>(stackName: string, op: string, fn: () => Promise<T>): Promise<T> {
+    this.mayStart(`stack "${stackName}"`);
     const existing = this.stackLocks.get(stackName);
     if (existing) {
       throw new OperationConflictError(`stack "${stackName}"`, existing.op);
@@ -105,6 +131,7 @@ export class OperationLockManager {
   }
 
   async withGlobalLock<T>(opKey: string, opLabel: string, fn: () => Promise<T>): Promise<T> {
+    this.mayStart('host');
     const existing = this.globalLocks.get(opKey);
     if (existing) {
       throw new OperationConflictError('host', existing.op);

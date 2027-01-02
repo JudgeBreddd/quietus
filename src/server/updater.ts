@@ -1639,9 +1639,10 @@ export class StackUpdater {
     if (stack.httpProbeUrl && anyRunning) {
       try {
         const res = await fetch(stack.httpProbeUrl, { signal: AbortSignal.timeout(8000) });
-        if (!res.ok) return { healthy: false, reason: `HTTP probe ${stack.httpProbeUrl} returned ${res.status}` };
+        if (!res.ok) return { healthy: false, reason: `HTTP probe returned ${res.status}` };
       } catch (err) {
-        return { healthy: false, reason: `HTTP probe failed: ${err instanceof Error ? err.message : String(err)}` };
+        // The address can hold a token, and this reason goes into the work log and alerts.
+        return { healthy: false, reason: `HTTP probe failed: ${(err instanceof Error ? err.message : String(err)).replaceAll(stack.httpProbeUrl, 'the probe address')}` };
       }
     }
 
