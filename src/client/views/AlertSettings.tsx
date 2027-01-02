@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTip } from '@/components/info-tip';
 import { Input, Switch } from '@/components/inputs';
+import { confirmAction } from '@/lib/confirm';
 import { useApi } from '@/lib/machine';
 import { SavedTick, type useSaved } from '@/lib/saved';
 import { formatRelative } from '@/lib/utils';
@@ -56,6 +57,20 @@ export function AlertSettings({ settings, onSave, saved }: { settings: ShownSett
 
   /** Another machine keeps its secret addresses to itself; typing a new one replaces it. */
   const hidden = (key: string) => (settings.hiddenSettings?.includes(key) ? 'Set. Not shown here.' : undefined);
+  /** An emptied box says "not changed" there, so taking one away is its own button. */
+  const removeHidden = (key: (typeof BOXES)[number]['url'] | 'ntfyToken' | 'gotifyToken', what: string) =>
+    hidden(key) && (
+      <Button
+        size="sm"
+        variant="outline"
+        aria-label={`Remove ${what}`}
+        onClick={async () => {
+          if (await confirmAction({ title: `Remove ${what}?`, description: 'That machine forgets it. You can type a new one later.', confirmLabel: 'Remove' })) await onSave({ [key]: null });
+        }}
+      >
+        Remove
+      </Button>
+    );
   const on = configuredChannels(settings).length;
   return (
     <Card>
@@ -88,6 +103,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: ShownSett
                 </div>
                 <div className="flex gap-2">
                   <Input
+                    key={hidden(box.url) ?? 'shown'}
                     aria-label={text.aria}
                     type={text.secret ? 'password' : 'text'}
                     defaultValue={settings[box.url]}
@@ -95,6 +111,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: ShownSett
                     onBlur={(e) => void onSave({ [box.url]: e.target.value.trim() })}
                   />
                   <SavedTick state={saved} field={box.url} />
+                  {removeHidden(box.url, text.aria)}
                   <Button size="sm" variant="secondary" disabled={testing === box.id} onClick={() => void runTest(box)}>
                     {testing === box.id ? 'Testing…' : text.test}
                   </Button>
@@ -102,6 +119,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: ShownSett
                 {token && (
                   <div className="flex gap-2">
                     <Input
+                      key={hidden(token) ?? 'shown'}
                       aria-label={`${text.label} token`}
                       type="password"
                       autoComplete="off"
@@ -110,6 +128,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: ShownSett
                       onBlur={(e) => void onSave({ [token]: e.target.value.trim() })}
                     />
                     <SavedTick state={saved} field={token} />
+                    {removeHidden(token, `${text.label} token`)}
                   </div>
                 )}
                 {text.hint && <p className="text-xs text-muted-foreground">{text.hint}</p>}

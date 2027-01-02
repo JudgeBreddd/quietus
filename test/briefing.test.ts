@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
-import { type SandboxRunner } from '../src/server/agent-session.js';
+import { type SandboxRunner, usableProviders } from '../src/server/agent-session.js';
 import { Briefings, fitNotes, notesText, parseBriefing, releasesBetween, versionParts } from '../src/server/briefing.js';
 import { githubRepo } from '../src/server/watchers.js';
 import type { PendingUpdate, ProviderEntry } from '../src/shared/types.js';
@@ -28,7 +28,7 @@ async function rig(t: TestContext, answer: (p: Asked, n: number) => Partial<Awai
   const asked: Asked[] = [];
   let busy: string | null = null;
   const b = new Briefings({
-    db: r.db, docker: r.docker, stacksDir: r.stacksDir, apiBaseUrl: 'http://quietus-api:1', busy: () => busy, changed: () => undefined,
+    db: r.db, providers: () => usableProviders(r.db.getSettings()), docker: r.docker, stacksDir: r.stacksDir, apiBaseUrl: 'http://quietus-api:1', busy: () => busy, changed: () => undefined,
     runSandbox: async (p) => {
       asked.push(p);
       return { ok: true, providerId: `${p.provider.provider}/m`, sessionId: 's', stdout: '', stderr: '', providerError: false, ...(await answer(p, asked.length)) };

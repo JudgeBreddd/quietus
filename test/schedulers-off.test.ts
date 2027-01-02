@@ -198,7 +198,10 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'dump-files.ts': 1,
       'link/door.ts': 1,
       'link/helper.ts': 3,
-      'link/main.ts': 1, // the time limit of one read asked of another machine
+      'link/main.ts': 2, // the time limit of one read asked of another machine; the wait for a helper that removes itself
+      'link/take-away.ts': 1, // runs in a container of its own, never in Quietus
+      'link/swap.ts': 1, // runs in a container of its own, never in Quietus
+      'link/update.ts': 1, // the look, once a second, at a swap that is under way
       'moves/source.ts': 1, // a wait inside one job: until a copy's Postgres answers
       'notify.ts': 1,
       'push.ts': 1,

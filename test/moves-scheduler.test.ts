@@ -27,6 +27,7 @@ function setup(stack: StackRecord = shop(), o: { settings?: Partial<QuietusSetti
     digest: async () => ({ digest: `sha256:${'c'.repeat(64)}` }),
     backupNot: () => o.backupNot ?? null, link: () => 'https://example.com/r', longWait: (_s, p, w) => void s.did.push(`long: ${p.newTag} ${w.why}`),
     moved: () => void s.did.push('moved'), undone: () => void s.did.push('undone'), changed: () => undefined,
+    agents: true,
     manager: {
       prove: async (q) => {
         s.did.push('prove'); s.to = q.to; s.agents = q.providers.length;

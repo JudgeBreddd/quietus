@@ -233,7 +233,7 @@ describe('0.3.1: who may choose that a protected app updates by itself, and what
   it('the page says why, and nothing for a small update that is due', () => {
     const say = (s: StackRecord, semverDiff: PendingUpdate['semverDiff'], decision: WaitFacts['decision'], closedWindow: string | null = null) => {
       const p: PendingUpdate = { serviceName: 'vault', containerName: 'vault', currentTag: '1.2.3', newTag: '1.3.0', semverDiff, watcher: 'wud', detectedAt: '2027-01-01T00:00:00Z' };
-      const w = waitOf(s, p, { now: Date.parse('2027-01-02T12:00:00Z'), watchOnly: false, isMove: false, movesOff: null, moving: false, move: null, decision, closedWindow, backupNot: null, link: null });
+      const w = waitOf(s, p, { now: Date.parse('2027-01-02T12:00:00Z'), watchOnly: false, isMove: false, movesOff: null, moving: false, move: null, decision, closedWindow, backupNot: null, link: null, agents: true });
       return w && `${w.why} ${w.ends}`;
     };
     assert.equal(say(vault('1.2.3'), 'minor', 'auto-update'), null);

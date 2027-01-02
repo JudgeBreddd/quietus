@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { QuietusSettings } from '@shared/types';
+import type { QuietusSettings, SettingsPatch } from '@shared/types';
 
 type SaveState = { field: string; error: string | null } | null;
-type Save = (patch: Partial<QuietusSettings>) => Promise<void>;
+type Save = (patch: SettingsPatch) => Promise<void>;
 
 /**
  * X13: wraps a settings save so each field can show "Saved" (or why it did not save) for a moment. The field is the first
@@ -10,12 +10,12 @@ type Save = (patch: Partial<QuietusSettings>) => Promise<void>;
  * input shows the result. `save` never throws; it resolves to the error text, or null when it saved. With `current` given, a
  * patch that changes nothing is not sent and shows nothing (a blur with the same value is not a save).
  */
-export function useSaved(onSave: Save, current?: QuietusSettings): { save: (patch: Partial<QuietusSettings>) => Promise<string | null>; state: SaveState } {
+export function useSaved(onSave: Save, current?: QuietusSettings): { save: (patch: SettingsPatch) => Promise<string | null>; state: SaveState } {
   const [state, setState] = useState<SaveState>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const save = useCallback(
-    async (patch: Partial<QuietusSettings>): Promise<string | null> => {
+    async (patch: SettingsPatch): Promise<string | null> => {
       if (current && Object.entries(patch).every(([k, v]) => JSON.stringify(v) === JSON.stringify(current[k as keyof QuietusSettings]))) return null;
       const field = Object.keys(patch)[0] ?? '';
       let error: string | null = null;

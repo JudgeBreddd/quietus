@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ApiTierPolicy, ProviderEntry, QuietusSettings } from '@shared/types';
+import type { ApiTierPolicy, ProviderEntry, QuietusSettings, SettingsPatch } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -36,7 +36,7 @@ const ACTION_WORDS: Record<string, string> = {
 
 const ALL_ACTIONS = Object.keys(ACTION_WORDS);
 
-export function AgentsView(props: { settings: QuietusSettings; onSave: (patch: Partial<QuietusSettings>) => Promise<void> }) {
+export function AgentsView(props: { settings: QuietusSettings; onSave: (patch: SettingsPatch) => Promise<void> }) {
   const { settings } = props;
   const { save: onSave, state: saved } = useSaved(props.onSave, settings);
   const [prompt, setPrompt] = useState(settings.systemPrompt);

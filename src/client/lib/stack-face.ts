@@ -23,8 +23,8 @@ export interface StackFace {
 const names = (list: string[]): string => (list.length < 3 ? list.join(' and ') : `${list.slice(0, 2).join(', ')} and ${list.length - 2} more`);
 
 /** What the button of a waiting update says; null when no button can install it. */
-export function updateLabel(s: StackRecord, p: PendingUpdate): string | null {
-  const c = updateChoices(s, p);
+export function updateLabel(s: StackRecord, p: PendingUpdate, agents = true): string | null {
+  const c = updateChoices(s, p, agents);
   if (p.heldReason) return null;
   if (waitsForApproval(p)) return 'Review and approve';
   if (c.move) return 'Move now';
@@ -32,7 +32,7 @@ export function updateLabel(s: StackRecord, p: PendingUpdate): string | null {
   return c.now ? 'Update now' : null;
 }
 
-export function stackFace(s: StackRecord): StackFace {
+export function stackFace(s: StackRecord, agents = true): StackFace {
   if (s.activity) return { state: 'working', tone: 'info', says: activityLine(s), main: null };
   if (s.hold) return { state: 'hold', tone: 'danger', says: 'On hold: an update went wrong, and Quietus could not put everything back.', more: s.hold.reason, main: { action: 'clear-hold', label: 'I checked it, start it again' } };
   const status = getStackStatus(s);
@@ -53,9 +53,9 @@ export function stackFace(s: StackRecord): StackFace {
   const asleep = s.containers.some((c) => c.health === 'sleeping');
   const pending = s.pendingUpdates ?? (s.pendingUpdate ? [s.pendingUpdate] : []);
   // The one a button can install goes first.
-  const p = pending.find((x) => updateLabel(s, x)) ?? pending[0];
+  const p = pending.find((x) => updateLabel(s, x, agents)) ?? pending[0];
   if (p) {
-    const label = updateLabel(s, p);
+    const label = updateLabel(s, p, agents);
     const what = p.newTag === p.currentTag ? `a new build of ${p.newTag}` : `${p.currentTag} to ${p.newTag}`;
     const rest = pending.length > 1 ? ` ${pending.length - 1} more below.` : '';
     return {

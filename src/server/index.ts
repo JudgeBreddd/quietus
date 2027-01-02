@@ -9,10 +9,11 @@ import { BackupManager } from './backups.js';
 import { dataSnapshot } from './data-check.js';
 import { loadConfig } from './config.js';
 import { QuietusDB } from './db.js';
-import { DockerClient } from './docker.js';
+import { DockerClient, selfProbe } from './docker.js';
 import { IdempotencyCache, OperationLockManager } from './locks.js';
 import { door } from './link/door.js';
 import { joinKey, LinkHelper } from './link/helper.js';
+import { OwnUpdate } from './link/update.js';
 import { MachineStore } from './link/machines.js';
 import { LinkMain } from './link/main.js';
 import { HealthMonitor } from './monitor.js';
@@ -70,6 +71,11 @@ const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, ag
 // C05 step 4: the failure ladder asks an agent on a copy, only with `agentOnFailedUpdate` on and a provider that can run.
 wireAskAgent(updater, agentSessions, recipes, db);
 
+const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
+// Before anything can begin: while a helper is being replaced by a newer version, it starts nothing. Nothing asks for an update yet.
+const ownUpdate = join ? new OwnUpdate({ docker, run: dockerCli, locks, backups, db, dataDir: cfg.dataDir, backupsDir: cfg.backupsDir, version, self: selfProbe().selfId }) : null;
+ownUpdate?.atBoot();
+
 // 0.3.0, first of all: an app a stop cut off in the middle of its move. Its lock is taken now, the work goes on behind the page.
 const movesWhole = moves.recover().catch((e: unknown) => console.error(`[quietus] moves: ${e instanceof Error ? e.message : String(e)}`));
 
@@ -121,8 +127,7 @@ const listening = (info: net.AddressInfo) => console.log(`Quietus listening on h
 if (join) {
   // For Docker's health check, and only from inside the container.
   serve({ fetch: app.fetch, port: cfg.port, hostname: '127.0.0.1' });
-  const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
-  void new LinkHelper({ key: join, dataDir: cfg.dataDir, version, fetch: app.fetch }).dial();
+  void new LinkHelper({ key: join, dataDir: cfg.dataDir, version, fetch: app.fetch, changed: () => events.broadcast('state', { at: Date.now() }), linked: (on) => ownUpdate?.linked(on) }).dial();
 } else if (link) {
   // Without it the other machines show as off; this one's own work goes on.
   if (link.store.list().length) await link.open().catch((e: unknown) => console.error(`[quietus] link: no other machine can connect: ${e instanceof Error ? e.message : String(e)}`));

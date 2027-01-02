@@ -90,6 +90,8 @@ export class AgentSessions {
       worker: Pick<WorkQueueWorker, 'issueRehearsalToken' | 'revokeRehearsalTokens'>;
       recipes: Pick<RecipeStore, 'save'>;
       db: Pick<QuietusDB, 'getSettings' | 'getStack'>;
+      /** The agents that can run on this machine now (usableProviders). None on a helper. */
+      providers: () => ProviderEntry[];
       /** What the sandbox calls Quietus (the worker's internal API URL). */
       apiBaseUrl: string;
       runSandbox?: SandboxRunner;
@@ -97,7 +99,7 @@ export class AgentSessions {
   ) {}
 
   enabled(): boolean {
-    return usableProviders(this.deps.db.getSettings()).length > 0;
+    return this.deps.providers().length > 0;
   }
 
   /** The running session on this rehearsal copy, for the rehearsal-mode routes. */
@@ -108,7 +110,7 @@ export class AgentSessions {
   /** Starts a session on a new copy; `done` is the stored recipe's id, or null when none passed. */
   start(req: { stack: string; service: string; newDigest?: string }): { id: string; done: Promise<string | null> } {
     const settings = this.deps.db.getSettings();
-    const providers = usableProviders(settings);
+    const providers = this.deps.providers();
     if (!providers.length) throw new Error('no agent provider is enabled');
     const stack: StackRecord | undefined = this.deps.db.getStack(req.stack);
     if (!stack) throw new Error(`stack ${req.stack} not found`);

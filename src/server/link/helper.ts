@@ -43,6 +43,10 @@ export interface HelperDeps {
   version: string;
   /** The app's own fetch (app.ts, made with `helper: true`). */
   fetch: (req: Request) => Response | Promise<Response>;
+  /** Tells the pages open for this machine that something changed. */
+  changed: () => void;
+  /** Told when the link stands and when it ended. */
+  linked?: (on: boolean) => void;
   /** How often the main one is asked for a sign of life, and after how long without one the link ends; only a test sets it. */
   ping?: [every: number, dead: number];
 }
@@ -137,7 +141,9 @@ export class LinkHelper {
         this.tries = 1;
         wait = 1_000;
         this.say('connected to the main Quietus');
+        this.d.linked?.(true);
         await new Promise<void>((r) => (s.destroyed ? r() : s.once('close', () => r())));
+        this.d.linked?.(false);
         this.say('the connection ended; trying again');
         break;
       } catch (e) {
@@ -209,8 +215,10 @@ export class LinkHelper {
       }
       const next = stateShape.parse(JSON.parse(text));
       if (!link) throw new Error('no link');
+      const level = link.level;
       Object.assign(link, next);
       this.learn(next);
+      if (level !== next.level) this.d.changed();
       res.writeHead(200).end();
     } catch {
       if (!res.headersSent) res.writeHead(400).end();

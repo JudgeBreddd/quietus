@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import type { ProviderEntry, QuietusSettings } from '../src/shared/types.js';
-import { AgentSessions, type SandboxRunner, wireAskAgent } from '../src/server/agent-session.js';
+import { AgentSessions, type SandboxRunner, usableProviders, wireAskAgent } from '../src/server/agent-session.js';
 import type { Recipe } from '../src/server/rehearsal/recipe.js';
 import { RecipeStore } from '../src/server/rehearsal/recipe.js';
 import type { CopySession, RehearsalReport, RehearseRequest } from '../src/server/rehearsal/runner.js';
@@ -70,6 +70,7 @@ function harness(opts: { chain?: ProviderEntry[]; replay?: (r: Recipe) => Partia
     },
     recipes,
     db: dbDeps,
+    providers: () => usableProviders(settings),
     apiBaseUrl: 'http://quietus-api:8080',
     runSandbox: async (p, d) => {
       sandboxes.push(p);
