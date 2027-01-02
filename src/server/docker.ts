@@ -27,6 +27,7 @@ import type { ContainerRecord, ContainerResourceStats, FleetStatsSnapshot, Orpha
 import { type DeclaredStore, type ImageDigests, memoryDeclaredStore, protectedDeclared, repoDigestsOf } from './compose.js';
 import type { OperationLockManager } from './locks.js';
 import type { HelperPlace } from '../shared/machine-levels.js';
+import { dockerSaid } from './docker-said.js';
 import { HELPER_OWNER_LABEL, helperOwnerLabel, sandboxDataDir } from './sandbox.js';
 import { type GuardNote, isProtected, protectedComparePaths, protectedResourceRefusal } from './guard.js';
 import { isConfigLabel } from './label-config.js';
@@ -737,12 +738,10 @@ export class DockerClient {
       asked = true;
       await this.runDocker(['rename', taker, `${name}-go`], 10_000);
     } catch (e) {
-      // Not the message as it is: it repeats the whole command.
-      const { killed, stderr } = e as { killed?: unknown; stderr?: unknown };
-      const why = killed === true ? 'Docker did not answer in time' : String(stderr ?? '').trim().split('\n').pop() || (e instanceof Error ? e.message : String(e));
-      if (asked && (killed === true || !/^Error response from daemon:/i.test(why))) throw new RemovalUnsureError(why);
+      const { refused, why } = dockerSaid(e);
+      if (asked && !refused) throw new RemovalUnsureError(why);
       await this.runDocker(['rm', '-f', taker], 15_000).catch((e2: unknown) => {
-        if (!/No such container/i.test(e2 instanceof Error ? e2.message : String(e2))) throw new RemovalUnsureError(why);
+        if (!/No such container/i.test(dockerSaid(e2).why)) throw new RemovalUnsureError(why);
       });
       throw new Error(why);
     }

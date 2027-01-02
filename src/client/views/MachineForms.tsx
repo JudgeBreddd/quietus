@@ -290,8 +290,9 @@ function ByHand({ place }: { place: HelperPlace | null }) {
   );
 }
 
-/** After these the helper may still go. */
+/** What a refused or broken removal says about the helper: it may still go, or it said itself that it stays. Any other answer says nothing. */
 const MAY_GO = new Set(['helper-unsure', 'helper-leaving', 'helper-still-there', 'link-failed']);
+const STAYS = new Set(['helper-busy', 'helper-stays']);
 const MAYBE_GONE = 'Its helper may be gone already. If it is still there, this command removes it.';
 
 function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (held: boolean) => void }) {
@@ -321,6 +322,7 @@ function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (hel
       const { code, status } = e as { code?: string; status?: number };
       // No status: this Quietus itself did not answer.
       if (how === 'removed' && (status === undefined || MAY_GO.has(code ?? ''))) setUnsure(true);
+      else if (how === 'removed' && STAYS.has(code ?? '')) setUnsure(false);
       setState('ask');
       onHeld(false);
     }

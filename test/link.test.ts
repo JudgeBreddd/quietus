@@ -698,6 +698,16 @@ describe('removing a machine and its helper', () => {
     assert.equal(await m.stateOf(id), 'connected');
   });
 
+  it('a yes that cannot be read is no promise that the helper stays', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('attic');
+    helperOn(t, key, { dataDir: tmpDir(t, 'quietus-helper-'), fetch: () => Response.json({ another: 'answer' }) });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const res = await m.ask('POST', `/api/machines/${id}/leave`);
+    assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [502, 'helper-unsure']);
+    assert.equal(await m.stateOf(id), 'connected', 'it stays in the list');
+  });
+
   it('a link that is away for 6 seconds and comes back is not a removal either, with the real time it must stay away', async (t) => {
     const m = await mainOne(t, { times: { leave: 12_000 } });
     const { id, key } = await m.add('attic');

@@ -60,6 +60,12 @@ function folders(t: TestContext): void {
 }
 const withData = (i: Inspect): Inspect => ({ ...i, Mounts: (i.Mounts ?? []).map((m) => (m.Destination === '/data' ? { ...m, Destination: process.env.QUIETUS_DATA_DIR } : m)) });
 
+/** What the docker CLI writes when Docker refuses, by its version. */
+const CONFLICT = `Error response from daemon: Error when allocating new name: Conflict. The container name "/quietus-leave-1-go" is already in use by container "${'cd34'.repeat(16)}". You have to remove (or rename) that container to be able to reuse that name.`;
+const RENAME_28 = `${CONFLICT}\nError: failed to rename container named ${TAKER}\n`;
+const RENAME_29 = `failed to rename container: ${CONFLICT}\n`;
+const RUN_28 = "docker: Error response from daemon: No such image: x\n\nRun 'docker run --help' for more information\n";
+
 describe('a helper removes its own container', () => {
   it('starts one container: its own image, no pull, no network, only the Docker socket, and its own full id', async (t) => {
     folders(t);
@@ -116,7 +122,7 @@ describe('a helper removes its own container', () => {
       assert.deepEqual(d.cli.slice(1), [['rm', '-f', run[run.indexOf('--name') + 1]!]]);
     });
   it('says in few words why it did not start, never with the command', async (t) => {
-    for (const [e, said] of [[{ killed: true, stderr: '' }, 'Docker did not answer in time'], [{ stderr: 'WARNING: x\nError: No such image: y\n' }, 'Error: No such image: y']] as const) {
+    for (const [e, said] of [[{ killed: true, stderr: '' }, 'Docker did not answer in time'], [{ stderr: 'WARNING: x\nError: y\n' }, 'Error: y'], [{ stderr: '' }, 'Docker did not say why'], [{ stderr: RUN_28 }, 'No such image: x']] as const) {
       const { gone } = broken(t, {
         run: () => {
           throw Object.assign(new Error('Command failed: docker run -d --rm'), e);
@@ -125,18 +131,20 @@ describe('a helper removes its own container', () => {
       assert.equal((await gone).message, said);
     }
   });
-  it('a go that Docker refused: its container is removed by its id', async (t) => {
-    const { d, gone } = broken(t, {
-      rename: () => {
-        throw Object.assign(new Error('Command failed'), { stderr: 'Error response from daemon: Conflict. The name is in use\n' });
-      },
+  for (const [cli, stderr] of [['28', RENAME_28], ['29', RENAME_29]] as const)
+    it(`a go that Docker refused, in the words of CLI ${cli}: its container is removed by its id, and the reason is Docker's own`, async (t) => {
+      const { d, gone } = broken(t, {
+        rename: () => {
+          throw Object.assign(new Error('Command failed'), { stderr });
+        },
+      });
+      const e = await gone;
+      assert.ok(!(e instanceof RemovalUnsureError));
+      assert.equal(e.message, 'Error when allocating new name: Conflict. The container name "/quietus-leave-1-go" is already in use by container "cd34cd34cd34". You have to remove (or rename) that container to be able to reuse that name.');
+      assert.deepEqual(d.cli.at(-1), ['rm', '-f', TAKER]);
     });
-    const e = await gone;
-    assert.ok(!(e instanceof RemovalUnsureError) && /name is in use/.test(e.message));
-    assert.deepEqual(d.cli.at(-1), ['rm', '-f', TAKER]);
-  });
   it('a go without a clear answer may have been given: nothing is taken back, and it says so', async (t) => {
-    for (const e of [{ killed: true, stderr: '' }, { stderr: 'error during connect: EOF\n' }]) {
+    for (const e of [{ killed: true, stderr: '' }, { killed: true, stderr: RENAME_28 }, { stderr: 'error during connect: EOF\n' }]) {
       const { d, gone } = broken(t, {
         rename: () => {
           throw Object.assign(new Error('Command failed'), e);

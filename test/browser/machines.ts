@@ -371,7 +371,8 @@ for (const w of WIDTHS) {
       const unsure = async (): Promise<typeof PLACE> => {
         throw new RemovalUnsureError('Docker did not answer in time');
       };
-      const spare = await startServer({ helper: true, apps: [{ name: 'radio', image: 'radio:1' }], docker: { ...quiet, startOwnRemoval: unsure } });
+      let start = unsure;
+      const spare = await startServer({ helper: true, apps: [{ name: 'radio', image: 'radio:1' }], docker: { ...quiet, startOwnRemoval: () => start() } });
       const joined = await joinTo(main, spare, 'cellar');
       const { page, context, errors } = await openPage(browser, main, w);
       const wrong = async () => assert.equal(await page.getByText(/helper stays there|helper is still there/).count(), 0);
@@ -380,6 +381,19 @@ for (const w of WIDTHS) {
         await page.getByRole('button', { name: 'Manage cellar' }).click();
         await page.getByRole('button', { name: 'Remove this machine' }).click();
         await page.getByRole('button', { name: 'Remove machine', exact: true }).click();
+        const maybe = page.getByText('Its helper may be gone already. If it is still there, this command removes it.');
+        await page.getByText('The helper may still go: Docker did not answer in time.').waitFor();
+        await maybe.waitFor();
+        // A minute and a half later it is still there, and the next time it says no: then it is not gone.
+        spare.locks.pause(0);
+        start = async () => {
+          throw new Error('no such image');
+        };
+        await page.getByRole('button', { name: 'Try again' }).click();
+        await page.getByText('could not start its removal: no such image').waitFor();
+        assert.equal(await maybe.count(), 0);
+        start = unsure;
+        await page.getByRole('button', { name: 'Try again' }).click();
         await page.getByText('The helper may still go: Docker did not answer in time.').waitFor();
         joined.leave();
         await page.getByText('Its helper may be gone already. If it is still there, this command removes it.').waitFor();

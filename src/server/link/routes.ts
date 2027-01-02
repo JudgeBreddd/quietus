@@ -81,7 +81,7 @@ export function machineRoutes(link: LinkMain): Hono {
       return c.json(why.success ? why.data : { error: 'helper-stays', message: 'The helper refused to remove itself and did not say why.' }, res.status >= 500 ? 502 : 409);
     }
     const place = placeShape.safeParse(said);
-    if (!place.success) return c.json({ error: 'helper-stays', message: 'The helper answered something this version does not know, so the machine stays in the list.' }, 502);
+    if (!place.success) return c.json({ error: 'helper-unsure', message: 'The helper said yes in a way this version does not know, so it may still go. The machine stays in the list.' }, 502);
     if (!(await link.left(id))) return c.json({ error: 'helper-still-there', message: 'The helper started to remove itself, but it is still there. The machine stays in the list. If it is still there in a minute and a half, it works on, and you can try again.' }, 502);
     link.remove(id);
     return c.json(place.data);
