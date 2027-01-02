@@ -33,7 +33,7 @@ const stateShape = z.object({
   version: z.string(),
   digest: z.string(),
   goUntil: z.number(),
-  /** The new version was started, so it may have changed the database. */
+  /** The new version may have been started, by this swap or by hand, and may have changed the database. */
   ran: z.boolean(),
   /** It was the new version's fault; that version with that digest is not tried again by itself. */
   fault: z.boolean(),
@@ -44,6 +44,8 @@ const stateShape = z.object({
   resumed: z.number(),
   backs: z.number(),
   ends: z.number().default(0),
+  /** Since `joined`: before.db is the copy of this swap, and not of one before it. */
+  kept: z.boolean().default(false),
   /** What went wrong last, in Docker's words. */
   last: z.string().default(''),
 });

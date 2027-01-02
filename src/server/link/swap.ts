@@ -10,8 +10,8 @@ import { type DockerRun, dockerCli } from '../rehearsal/helper.js';
 import { SwapFiles, type SwapState, syncPath } from './swap-state.js';
 
 /**
- * Replaces a helper's container by one of a newer version. It runs in a container of its own, made of the OLD image (the
- * one known to work) by link/update.ts, with the Docker socket, the helper's own data folder and no network. It touches two
+ * Replaces a helper's container by one of a newer version. It runs in a container of its own, made by link/update.ts of the
+ * OLD image, the one known to work (of the new one only when this is started again and the old container is gone), with the Docker socket, the helper's own data folder and no network. It touches two
  * containers, both by full id from the state file, and nothing else: no volume, network, image or folder.
  *
  * The old one is kept, stopped, until the new one's link has stood for a while; anything else brings the old one back, with
@@ -62,9 +62,17 @@ export async function swap(d: SwapDeps): Promise<void> {
       if (/No such container/i.test(words(e))) return null;
       throw e;
     }
-    const [c] = shape.parse(JSON.parse(out));
+    const [c] = shape.parse(json(out, "Docker's answer about a container"));
     if (c?.Id !== id) throw new Error('Docker answered about another container');
     return c;
+  }
+  /** Node's own message can hold a part of the text, and these texts hold keys. */
+  function json(text: string, what: string): unknown {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`${what} cannot be read`);
+    }
   }
   const step = (s: SwapState, next: SwapState['step']): void => {
     s.step = next;
@@ -106,7 +114,7 @@ export async function swap(d: SwapDeps): Promise<void> {
     }
     checkCopy(at);
     syncPath(at);
-    f.put(HELPER, JSON.parse(fs.readFileSync(path.join(f.dataDir, 'link', HELPER), 'utf8')));
+    f.put(HELPER, json(fs.readFileSync(path.join(f.dataDir, 'link', HELPER), 'utf8'), 'link/helper.json'));
   }
   function checkCopy(at: string): void {
     const db = new DatabaseSync(at);
@@ -119,12 +127,15 @@ export async function swap(d: SwapDeps): Promise<void> {
       db.close();
     }
   }
-  /** Cut off anywhere, the next try does the same again. Nothing is replaced before the copies are found whole. */
-  function putBack(): void {
-    // finish() may have renamed it already.
-    const db = f.file(fs.existsSync(f.file(COPY)) ? COPY : KEPT);
+  /** The copy this swap made, found whole; never one from an update before it. */
+  function wholeCopy(s: SwapState): string {
+    const db = f.file(s.kept && !fs.existsSync(f.file(COPY)) ? KEPT : COPY);
     if (!fs.existsSync(db)) throw new Error('the copy of its database is gone');
     checkCopy(db);
+    return db;
+  }
+  /** Writes the copies beside what they replace. Until `put` runs nothing is replaced, so a full disk does no harm. */
+  function beside(db: string): { put: () => void } {
     const all: Array<[string, string]> = [[db, path.join(f.dataDir, 'quietus.db')]];
     try {
       JSON.parse(fs.readFileSync(f.file(HELPER), 'utf8'));
@@ -135,11 +146,32 @@ export async function swap(d: SwapDeps): Promise<void> {
     for (const [from, to] of all) {
       fs.copyFileSync(from, `${to}.back`);
       syncPath(`${to}.back`);
-      // A log that belongs to the other file would be worked into this one.
-      if (from === db) for (const end of ['-wal', '-shm']) fs.rmSync(`${to}${end}`, { force: true });
-      fs.renameSync(`${to}.back`, to);
-      syncPath(path.dirname(to));
     }
+    const put = (): void => {
+      // A log that belongs to the other file would be worked into this one.
+      for (const end of ['-wal', '-shm', '-journal']) fs.rmSync(path.join(f.dataDir, `quietus.db${end}`), { force: true });
+      for (const [, to] of all) {
+        fs.renameSync(`${to}.back`, to);
+        syncPath(path.dirname(to));
+      }
+    };
+    return { put };
+  }
+  /** Cut off anywhere, the next try does the same again. */
+  async function putBack(s: SwapState, old: Seen): Promise<void> {
+    let db: string;
+    try {
+      db = wholeCopy(s);
+    } catch (e) {
+      if (!old.State.Running) throw e;
+      // Somebody started it by hand, and there is nothing better to give it.
+      s.why += `. The copy of its database cannot be used (${words(e)}), so it runs on with the one that is there`;
+      return;
+    }
+    const copies = beside(db);
+    // Started by hand, it has the new version's database open.
+    if (old.State.Running) await halt(s.oldId);
+    copies.put();
   }
 
   async function back(s: SwapState, why: string, whose: 'fault' | 'maybe' | 'none' = 'none'): Promise<void> {
@@ -150,10 +182,12 @@ export async function swap(d: SwapDeps): Promise<void> {
     }
     if (s.backs >= MOST_TRIES) return stuck(s);
     s.backs++;
-    note(s);
-    d.log(`going back: ${s.why}`);
     const old = await look(s.oldId);
     const next = await look(s.newId);
+    // Docker says "created" only of one that never ran.
+    if (next?.State.Status === 'created') s.ran = false;
+    note(s);
+    d.log(`going back: ${s.why}`);
     if (!old) {
       if (!next) throw new Error('neither container is there any more');
       await call(s.newId, s.name);
@@ -163,9 +197,7 @@ export async function swap(d: SwapDeps): Promise<void> {
     }
     if (next) await d.run(['rm', '-f', s.newId], 60_000);
     if (s.ran) {
-      // Somebody started it by hand: it has the new version's database open.
-      if (old.State.Running) await halt(s.oldId);
-      putBack();
+      await putBack(s, old);
       s.ran = false;
       f.save(s);
     }
@@ -195,6 +227,7 @@ export async function swap(d: SwapDeps): Promise<void> {
       return d.log('done, but the old container is still there');
     }
     s.ends++;
+    s.kept ||= fs.existsSync(f.file(COPY));
     f.save(s);
     if (old?.State.Running) await halt(s.oldId);
     if (!next.State.Running && next.State.Status !== 'restarting') await d.run(['start', s.newId], 60_000);
@@ -216,8 +249,8 @@ export async function swap(d: SwapDeps): Promise<void> {
     let code: number | null = null;
     // After a power cut a restart rule may leave it stopped: then it is started once more, and that is not its fault.
     let again = s.resumed > 0;
-    if ((await look(s.oldId))?.State.Running) return back(s, 'the old version was started again');
     for (;; await d.wait(1_000)) {
+      if ((await look(s.oldId))?.State.Running) return back(s, 'the old version was started again');
       const c = await look(s.newId);
       if (!c) return back(s, 'its new container is gone');
       if (c.State.Status === 'restarting' || c.State.Status === 'exited') code = c.State.ExitCode;
@@ -249,11 +282,13 @@ export async function swap(d: SwapDeps): Promise<void> {
       if (rule(s)) await d.run(['update', '--restart', 'unless-stopped', s.oldId], 30_000);
       await halt(s.oldId);
       takeCopy();
-      step(s, 'copied');
+      f.setJoined(null);
+      // From the renames on somebody can start the new one by hand. When this cannot be written, it was not copied either.
+      f.save({ ...s, step: 'copied', ran: true });
+      Object.assign(s, { step: 'copied', ran: true });
+      d.log('copied');
       await call(s.oldId, s.aside);
       await call(s.newId, s.name);
-      f.setJoined(null);
-      s.ran = true;
       step(s, 'started');
     } catch (e) {
       return back(s, words(e));

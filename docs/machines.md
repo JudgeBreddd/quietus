@@ -105,7 +105,8 @@ A helper is replaced by a container of the newer version. Its apps keep running.
 4. The new version stays once its connection to the main one has stood for 10 seconds. If that takes longer than 2 minutes, or if it stops or never starts, the old version comes back with its database as it was.
 
 - **A power cut is no problem.** Every step is written down first. After the restart the update is finished or taken back.
-- **The second container** removes itself at the end. If somebody removes it halfway, the helper that runs starts it again. If no helper runs then, `docker start quietus` is enough: the update is then finished or taken back.
+- **The second container** removes itself at the end. If somebody removes it halfway, the helper that runs starts it again. If no helper runs then, `docker start quietus` is enough: the update is then finished or taken back. For a moment no container has that name; then start the one named `quietus-before-…`.
+- **If `link/swap/state.json` can't be read** (a damaged disk) while the old version is stopped, nothing starts it by itself. `docker ps -a` shows it as `quietus` or `quietus-before-…`: start that one.
 - **If you start the old version by hand** while the new one is being tried, it is stopped once more, gets its own database back and starts again.
 - **A version that stops by itself or can't start** is remembered with the reason, and the helper does not try it again by itself. One that did not connect is remembered only after the second time, because the main one may have been off. A repaired image has another digest, so that one is tried.
 - **An old container that can't be removed** stays, stopped. The work log names it and gives the command.

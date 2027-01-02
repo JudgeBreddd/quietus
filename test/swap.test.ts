@@ -74,7 +74,7 @@ class Machine {
     this.start(this.boxes.get(OLD)!);
     this.files.save({
       v: 1, step: 'go', oldId: OLD, oldStarted: this.boxes.get(OLD)!.State.StartedAt, newId: NEW, name: 'quietus', newName: 'quietus-next-1', aside: 'quietus-before-1', policy: policy.split(':')[0]!, retries: Number(policy.split(':')[1] ?? 0),
-      from: '0.4.0', version: '0.4.1', digest: `sha256:${'0'.repeat(64)}`, goUntil: Date.now() + 60_000, ran: false, fault: false, why: '', resumed: 0, backs: 0, maybe: false, ends: 0, last: '',
+      from: '0.4.0', version: '0.4.1', digest: `sha256:${'0'.repeat(64)}`, goUntil: Date.now() + 60_000, ran: false, fault: false, why: '', resumed: 0, backs: 0, maybe: false, ends: 0, kept: false, last: '',
     });
     this.files.give();
     this.steps = 0;
@@ -409,8 +409,12 @@ describe('a helper is replaced by a newer version', () => {
     const save = m.files.save.bind(m.files);
     m.files.save = (s) => (did.push(`${s.step} ${s.ran}`), save(s));
     await m.go();
-    const between = (a: string, b: string) => did.slice(did.indexOf(a), did.indexOf(b, did.indexOf(a)));
-    const copied = between('stopping false', 'copied false');
+    const between = (a: string, b: string) => {
+      const [from, to] = [did.indexOf(a), did.indexOf(b)];
+      assert.ok(from >= 0 && to > from, `${a}, ${b}: ${did.join()}`);
+      return did.slice(from, to);
+    };
+    const copied = between('stopping false', 'copied true');
     assert.ok(copied.includes('link/swap/copy.db') && copied.filter((x) => x === 'link/swap').length >= 2, copied.join());
     const back = between('back true', 'back false');
     for (const x of ['quietus.db.back', '.', 'link/helper.json.back', 'link']) assert.ok(back.includes(x), `${x}: ${back.join()}`);
@@ -504,6 +508,120 @@ describe('a helper is replaced by a newer version', () => {
       m.files.save({ ...m.files.state()!, step: 'back', backs: 0 });
       await m.go();
       whole(m, OLD);
+    }
+  });
+
+  it('a damaged or missing copy, and the old version started by hand: it is never stopped again, and the swap ends', async (t) => {
+    for (const harm of [(f: string) => fs.writeFileSync(f, 'no database'), (f: string) => fs.rmSync(f)]) {
+      const m = await inTheWatch(t, 'never joins');
+      harm(m.files.file('copy.db'));
+      for (let i = 0; i < 10; i++) await assert.rejects(m.go());
+      await m.go();
+      assert.match(m.files.result()!.why, /docker start quietus-before-1$/);
+      await m.run(['start', OLD]);
+      m.files.save({ ...m.files.state()!, step: 'back', backs: 0 });
+      m.calls.length = 0;
+      await m.go();
+      assert.ok(!m.calls.some((c) => c[0] === 'stop'));
+      assert.deepEqual([m.boxes.get(OLD)?.State.Running, m.boxes.get(OLD)?.Name, m.files.state()], [true, '/quietus', null]);
+      assert.match(m.files.result()!.why, /copy of its database cannot be used.*it runs on with the one that is there$/);
+    }
+  });
+  it('the disk is full when the copies are written beside: the old version that was started by hand is not stopped for it', async (t) => {
+    const m = await inTheWatch(t, 'never joins');
+    Object.assign(m.boxes.get(NEW)!.State, { Status: 'exited', Running: false });
+    Object.assign(m.boxes.get(OLD)!.State, { Status: 'running', Running: true });
+    const copy = fs.copyFileSync;
+    const full = t.mock.method(fs, 'copyFileSync', (a: string, b: string) => {
+      if (b.endsWith('.back')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      copy(a, b);
+    });
+    await assert.rejects(m.go(), /ENOSPC/);
+    assert.equal(m.boxes.get(OLD)?.State.Running, true);
+    full.mock.restore();
+    await m.go();
+    whole(m, OLD);
+  });
+  it('its container is gone right after the second rename, and somebody starts the one named quietus: the old version gets its own database back', async (t) => {
+    const n = new Machine(t, 'never joins');
+    const run = n.run;
+    n.run = async (a) => {
+      const out = await run(a);
+      if (a[0] === 'rename' && a[1] === NEW) await new Promise(() => undefined);
+      return out;
+    };
+    void n.go();
+    for (let i = 0; n.boxes.get(NEW)?.Name !== '/quietus' && i < 200; i++) await new Promise((r) => setTimeout(r, 5));
+    n.run = run;
+    await n.run(['start', NEW]);
+    assert.equal(n.madeBy(), 'new');
+    await n.go();
+    whole(n, OLD);
+  });
+  it('no room to note "started": the new version never ran, so the old one is started again', async (t) => {
+    const m = new Machine(t, 'good');
+    const save = m.files.save.bind(m.files);
+    const result = m.files.saveResult.bind(m.files);
+    const full = () => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    };
+    m.files.save = (x) => (['stopping', 'copied'].includes(x.step) ? save(x) : full());
+    m.files.saveResult = full;
+    await assert.rejects(m.go(), /ENOSPC/);
+    assert.deepEqual([m.boxes.get(OLD)?.State.Running, m.boxes.has(NEW), m.madeBy()], [true, false, 'old']);
+    Object.assign(m.files, { save, saveResult: result });
+    await m.go();
+    whole(m, OLD);
+  });
+  it('the old version is started by hand in the middle of the watch: seen in the next round, and put back', async (t) => {
+    const m = new Machine(t, 'good');
+    const wait = m.wait;
+    let n = 0;
+    m.wait = async (ms) => {
+      await wait(ms);
+      if (++n === 3) Object.assign(m.boxes.get(OLD)!.State, { Status: 'running', Running: true });
+    };
+    await m.go();
+    whole(m, OLD);
+    assert.ok(n <= 6, `${n} rounds`);
+  });
+  it('a broken helper.json or a broken answer of Docker never shows up in what is written', async (t) => {
+    const secret = 'zq7secret-key';
+    const m = new Machine(t, 'good');
+    const said: string[] = [];
+    const save = m.files.save.bind(m.files);
+    m.files.save = (x) => (said.push(JSON.stringify(x)), save(x));
+    fs.writeFileSync(path.join(m.files.dataDir, 'link', 'helper.json'), secret);
+    await m.go();
+    assert.match(m.files.result()!.why, /^link\/helper\.json cannot be read$/);
+    const n = new Machine(t, 'good');
+    n.run = async (a) => (a[0] === 'version' ? '' : secret);
+    await assert.rejects(n.go(), (e: Error) => !e.message.includes('zq7'));
+    for (const x of [...said, ...m.log, ...n.log, JSON.stringify(m.files.result())]) assert.ok(!x.includes('zq7'), x);
+  });
+  it('the copy of an update before this one is never put back; the one this swap renamed is', async (t) => {
+    const m = await inTheWatch(t, 'never joins');
+    fs.renameSync(m.files.file('copy.db'), m.files.file('before.db'));
+    await assert.rejects(m.go(), /the copy of its database is gone/);
+    assert.equal(m.madeBy(), 'new');
+    const n = new Machine(t, 'good');
+    const run = n.run;
+    n.run = async (a) => (a[0] === 'rm' ? refuse('busy') : run(a));
+    await assert.rejects(n.go());
+    assert.ok(n.files.state()?.kept && !fs.existsSync(n.files.file('copy.db')));
+  });
+  it('no log of the other database stays beside the one that is put back, and what is removed is on the disk', async (t) => {
+    const m = await inTheWatch(t, 'never joins');
+    for (const end of ['-journal', '-shm']) fs.writeFileSync(path.join(m.files.dataDir, `quietus.db${end}`), 'x');
+    await m.go();
+    assert.ok(!fs.existsSync(path.join(m.files.dataDir, 'quietus.db-journal')));
+    for (const drop of ['over', 'clear'] as const) {
+      const synced: string[] = [];
+      const open = fs.openSync;
+      const mock = t.mock.method(fs, 'openSync', (...a: Parameters<typeof fs.openSync>) => (synced.push(String(a[0])), open(...a)));
+      new SwapFiles(m.files.dataDir)[drop]();
+      mock.mock.restore();
+      assert.deepEqual(synced, [m.files.dir], drop);
     }
   });
 });

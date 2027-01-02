@@ -113,9 +113,9 @@ describe('a helper hands over to a newer version', () => {
     const backups = new BackupManager(db, docker, path.join(dir, 'backups'));
     /** What the other side does while the helper looks once more; unless a test says so, it never looks again. */
     let during = (): Promise<void> => new Promise(() => undefined);
-    const make = () =>
+    const make = (self = OLD) =>
       new OwnUpdate({
-        docker, locks, backups, db, dataDir: dir, backupsDir: path.join(dir, 'backups'), version: '0.4.0', self: OLD, wait: () => during(), freeBytes: o.free ?? (() => 100 * GB),
+        docker, locks, backups, db, dataDir: dir, backupsDir: path.join(dir, 'backups'), version: '0.4.0', self, wait: () => during(), freeBytes: o.free ?? (() => 100 * GB),
         run: async (args) => {
           cli.push(args);
           const said = o.run?.(args);
@@ -457,6 +457,96 @@ describe('a helper hands over to a newer version', () => {
     const h = helper(t);
     h.files.addFailed({ version: '0.4.1', digest: DIGEST, why: 'did not connect', at: '', sure: false });
     assert.deepEqual(await h.u.start(to), { started: true });
+  });
+  it('an update that begins while the last one is tidied up keeps its swap container', async (t) => {
+    const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
+    let n = 0;
+    let tidied = (): void => undefined;
+    let state: ReturnType<typeof h.files.state> = null;
+    h.during(async () => {
+      if (++n === 1) {
+        state = h.files.state();
+        return h.files.end(state!, { ok: false, why: 'x' });
+      }
+      // The 15 seconds: a second update is under way when they are over.
+      if (n === 2) {
+        h.files.save({ ...state!, step: 'stopping' });
+        h.cli.length = 0;
+        setTimeout(() => tidied(), 50);
+        return;
+      }
+      await new Promise(() => undefined);
+    });
+    const done = new Promise<void>((r) => (tidied = r));
+    await h.u.start(to);
+    await done;
+    assert.deepEqual(h.verbs(), ['ps']);
+  });
+  it('one failed look at the state ends no pause', async (t) => {
+    const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
+    await h.u.start(to);
+    h.files.save({ ...h.files.state()!, step: 'started' });
+    const read = fs.readFileSync;
+    let bad = false;
+    t.mock.method(fs, 'readFileSync', (...a: Parameters<typeof fs.readFileSync>) => {
+      if (bad && String(a[0]).endsWith('state.json')) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return read(...a);
+    });
+    let n = 0;
+    h.during(async () => {
+      n++;
+      bad = n === 1;
+      if (n < 4) assert.equal(h.locks.paused(), 'updated');
+      if (n === 4) h.files.end(h.files.state()!, { ok: true });
+      if (n > 4) await new Promise(() => undefined);
+    });
+    h.make().atBoot();
+    for (let i = 0; n <= 4 && i < 50; i++) await nap();
+    assert.deepEqual([n, h.locks.paused(), h.log()[0]?.[0]], [5, false, 'updated']);
+  });
+  it('another swap container is made of the old container\'s image, and of its own only when that one is gone', async (t) => {
+    for (const gone of [false, true]) {
+      const h = helper(t);
+      await h.u.start(to);
+      h.files.save({ ...h.files.state()!, step: 'started' });
+      const inspect = h.docker.inspectWhole;
+      h.docker.ownHelper = async () => ({ container: 'quietus', dataFolder: '/d', id: NEW, image: 'sha256:new', socket: '/run/docker.sock', outside: true, volumesGo: false, data: { type: 'bind', source: '/srv/quietus/data' } });
+      h.docker.inspectWhole = async (id) => {
+        if (id === NEW) return { ...old(), Id: NEW, Image: 'sha256:new' };
+        if (gone) throw new Error('Docker API GET failed (404): {"message":"No such container: x"}');
+        return inspect(id);
+      };
+      h.cli.length = 0;
+      h.make(NEW).atBoot();
+      for (let i = 0; !h.verbs().includes('run') && i < 50; i++) await nap();
+      assert.equal(h.cli.find((c) => c[0] === 'run')?.at(-2), gone ? 'sha256:new' : 'sha256:old');
+    }
+  });
+  it('after a stuck update: the new version clears it and goes on, the old one says what to do', async (t) => {
+    const h = helper(t);
+    await h.u.start(to);
+    h.files.end(h.files.state()!, { ok: false, stuck: true, why: 'x' });
+    h.locks.pause(0);
+    const a = await h.make().start({ version: '0.4.2', digest: DIGEST });
+    assert.ok(!a.started && /docker restart quietus/.test(a.message));
+    assert.equal(h.files.state()?.step, 'stuck');
+    const b = await h.make(NEW).start({ version: '0.4.2', digest: DIGEST });
+    assert.ok(!b.started && /says it is 0\.4\.1, not 0\.4\.2/.test(b.message), 'it went on to the image');
+    assert.equal(h.files.state(), null);
+  });
+  it('when it gives up waiting, what is written from then on is never replaced', async (t) => {
+    for (const [self, step, ran] of [[NEW, 'joined', true], [OLD, 'started', false]] as const) {
+      const h = helper(t);
+      await h.u.start(to);
+      h.files.save({ ...h.files.state()!, step: 'started', ran: true });
+      let now = 0;
+      t.mock.method(performance, 'now', () => now);
+      h.during(async () => void (now += 60_000));
+      h.make(self).atBoot();
+      for (let i = 0; h.locks.paused() && i < 100; i++) await nap();
+      assert.deepEqual([h.files.state()?.step, h.files.state()?.ran, h.locks.paused()], [step, ran, false]);
+      t.mock.restoreAll();
+    }
   });
   it('a link that stands is noted for a swap that is under way, and only then', async (t) => {
     const h = helper(t);

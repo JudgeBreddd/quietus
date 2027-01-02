@@ -80,7 +80,10 @@ export class OwnUpdate {
     if (this.starting || this.d.locks.paused()) return no('helper-updating', 'An update or a removal of this helper was started just now.');
     this.starting = true;
     try {
-      if (this.files.state()) return no('helper-updating', 'An update of this helper is not over yet.');
+      const open = this.files.state();
+      // Stuck, and the new version is the one that runs: nothing is left to put back.
+      if (open?.step === 'stuck' && this.d.self && open.oldId !== this.d.self) this.files.over();
+      else if (open) return no('helper-updating', open.step === 'stuck' ? `The last update of this helper got stuck. Restart it on its machine, with "docker restart ${open.name}": that puts the rest back. Then try again.` : 'An update of this helper is not over yet.');
       // Both: a digest once asked for under the wrong version must not stand in the way of the right one.
       const before = this.files.failed().find((x) => x.sure && x.digest === digest && x.version === version);
       if (before && !to.again) return no('failed-before', `${version} was tried here before and did not work: ${before.why}`);
@@ -149,7 +152,7 @@ export class OwnUpdate {
     const rule = z.object({ Name: z.string().nullish(), MaximumRetryCount: z.number().nullish() }).nullish().parse(old.HostConfig.RestartPolicy);
     const s: SwapState = {
       v: 1, step: 'making', oldId: me.id, oldStarted: old.State.StartedAt, newId: '', name: me.container, newName: `quietus-next-${mark}`, aside: `quietus-before-${mark}`,
-      policy: rule?.Name ?? '', retries: rule?.MaximumRetryCount ?? 0, from: this.d.version, version, digest, goUntil: 0, ran: false, fault: false, maybe: false, why: '', resumed: 0, backs: 0, ends: 0, last: '',
+      policy: rule?.Name ?? '', retries: rule?.MaximumRetryCount ?? 0, from: this.d.version, version, digest, goUntil: 0, ran: false, fault: false, maybe: false, why: '', resumed: 0, backs: 0, ends: 0, kept: false, last: '',
     };
     try {
       this.files.save(s);
@@ -198,6 +201,13 @@ export class OwnUpdate {
   private async clearSwappers(): Promise<void> {
     for (const id of await this.swappers()) await this.d.run(['rm', '-f', id], 60_000);
   }
+  /** The same for what an update that is over left behind. The state of a new one is on disk before its container is made. */
+  private async tidy(): Promise<void> {
+    for (const id of await this.swappers()) {
+      if (this.underWay()) return;
+      await this.d.run(['rm', '-f', id], 60_000);
+    }
+  }
 
   /**
    * A swap that has begun can only be ended by a swap container. When Docker clearly says that there is none any more, this
@@ -214,7 +224,11 @@ export class OwnUpdate {
     }
     const me = await this.d.docker.ownHelper();
     if (!me.socket || !me.data) throw new Error('the container that swaps it is gone and cannot be made again');
-    await this.d.run(this.swapArgs(s, wholeShape.parse(await this.d.docker.inspectWhole(me.id)), me.data, me.socket), 25_000);
+    const old = await this.d.docker.inspectWhole(s.oldId).catch((e: unknown) => {
+      if (/No such container/i.test(dockerSaid(e).why)) return null;
+      throw e;
+    });
+    await this.d.run(this.swapArgs(s, wholeShape.parse(old ?? (await this.d.docker.inspectWhole(me.id))), me.data, me.socket), 25_000);
   }
 
   /**
@@ -253,10 +267,23 @@ export class OwnUpdate {
   private async follow(): Promise<void> {
     const end = performance.now() + FOLLOW_MS;
     try {
-      let s: SwapState | null;
-      for (let i = 0; (s = this.files.state()) && s.step !== 'stuck'; i++) {
+      for (let i = 0; ; i++) {
+        let s: SwapState | null;
+        try {
+          s = this.files.state();
+        } catch (e) {
+          // Work that starts now could be cut off, so one failed look ends nothing.
+          if (performance.now() > end) throw e;
+          if (i % 10 === 0) console.warn(`[quietus] update: ${dockerSaid(e).why}`);
+          this.hold(PAUSE_MS);
+          await this.wait(1_000);
+          continue;
+        }
+        if (!s || s.step === 'stuck') break;
         if (performance.now() > end) {
           console.error('[quietus] update: it never came to an end, so this helper works on. See link/swap in the data folder');
+          // What is written from now on counts: whoever ends the swap later only cleans up, and puts no database back.
+          if (!(await this.swappers('-q').catch(() => [])).length) this.files.save(s.newId === this.d.self ? { ...s, step: 'joined' } : { ...s, ran: false });
           return;
         }
         this.hold(PAUSE_MS);
@@ -272,7 +299,7 @@ export class OwnUpdate {
     }
     // It removes itself; this is for one that could not.
     await this.wait(15_000);
-    await this.clearSwappers();
+    await this.tidy();
   }
 
   /** Work behind the page: what goes wrong is a line in the log, never the end of the helper. */
@@ -289,7 +316,7 @@ export class OwnUpdate {
         if (!s || s.oldId !== this.d.self) {
           // This runs, so somebody got it going again.
           if (s) this.files.over();
-          return this.quietly(this.clearSwappers());
+          return this.quietly(this.tidy());
         }
         // The old version was started by hand: its database, its name and its restart rule may still have to be put back.
         this.files.save({ ...s, step: 'back', backs: 0 });
@@ -302,10 +329,10 @@ export class OwnUpdate {
       this.hold(0);
       console.error(`[quietus] update: ${dockerSaid(e).why}`);
       // The state cannot be read. A swap container gives up on that by itself within a minute; this is for one that could not go.
-      this.quietly(this.wait(5 * 60_000).then(() => (this.readable() ? this.follow() : this.clearSwappers())));
+      this.quietly(this.wait(5 * 60_000).then(() => (this.underWay() ? this.follow() : this.tidy())));
     }
   }
-  private readable(): boolean {
+  private underWay(): boolean {
     try {
       return this.files.state() !== null;
     } catch {
