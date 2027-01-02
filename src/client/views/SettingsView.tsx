@@ -8,7 +8,7 @@ import { confirmActing, SetupCheckList } from '@/components/setup-check';
 import { Input, Switch, Textarea } from '@/components/inputs';
 import { confirmAction } from '@/lib/confirm';
 import { apiRoot } from '@/lib/api';
-import { useApi, useMachine } from '@/lib/machine';
+import { useAgents, useApi, useMachine } from '@/lib/machine';
 import { AddMachine } from '@/views/MachineForms';
 import { SavedTick, useSaved } from '@/lib/saved';
 import { AlertSettings } from './AlertSettings';
@@ -33,6 +33,7 @@ export function SettingsView(props: {
   const api = useApi();
   // What only makes sense here: the page's own look, this browser's alerts, keys and webhooks (a helper opens no port).
   const machine = useMachine();
+  const agents = useAgents();
   const { settings } = props;
   const { save: onSave, state: saved } = useSaved(props.onSave, settings);
   const [stopText, setStopText] = useState(() => (settings.ladderStopPatterns ?? []).join('\n'));
@@ -380,6 +381,7 @@ export function SettingsView(props: {
             <SavedTick state={saved} field="costlyRecipePolicy" />
             <p className="text-[0.75rem] text-muted-foreground">Protected stacks always wait.</p>
           </fieldset>
+          {agents && (
           <div className="flex items-start justify-between gap-3 rounded-md border border-border p-3">
             <div className="space-y-0.5">
               <div className="text-xs font-medium">Brief me before big updates</div>
@@ -391,6 +393,7 @@ export function SettingsView(props: {
             <Switch aria-label="Brief me before big updates" checked={settings.briefBigUpdates === true} onCheckedChange={(checked) => void onSave({ briefBigUpdates: checked })} />
             <SavedTick state={saved} field="briefBigUpdates" />
           </div>
+          )}
         </CardContent>
       </Card>
 

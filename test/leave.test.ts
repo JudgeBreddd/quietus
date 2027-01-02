@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { DockerClient, type SelfProbe } from '../src/server/docker.js';
+import { DockerClient, RemovalUnsureError, type SelfProbe } from '../src/server/docker.js';
 import { markFromLink } from '../src/server/levels.js';
+import { LEAVE_PAUSE_MS, LEAVE_TRY_MS } from '../src/server/link/own.js';
 import { OperationConflictError } from '../src/server/locks.js';
 import { guessAddress, joinCommand, plainFolder, removeCommand } from '../src/shared/add-machine.js';
 import { tmpDir } from './helpers/tmp.js';
@@ -12,6 +13,7 @@ import { wholeApp } from './helpers/whole-app.js';
 
 const ID = 'ab12'.repeat(16);
 const KEY = 'made-up-key';
+const UNTIL = Date.now() + 60_000;
 const PROBE: SelfProbe = { inContainer: true, selfId: ID, hostname: 'x' };
 
 type Inspect = Awaited<ReturnType<DockerClient['inspectContainer']>>;
@@ -57,11 +59,11 @@ describe('a helper removes its own container', () => {
   it('starts one container: its own image, no pull, no network, only the Docker socket, and its own full id', async (t) => {
     folders(t);
     const d = new Recorded(withData(own()));
-    assert.deepEqual(await d.startOwnRemoval(KEY, PROBE), { container: 'quietus', dataFolder: '/srv/quietus/data' });
+    assert.deepEqual(await d.startOwnRemoval(UNTIL, KEY, PROBE), { container: 'quietus', dataFolder: '/srv/quietus/data' });
     assert.deepEqual(d.asked, [ID]);
     assert.equal(d.cli.length, 1);
     const args = d.cli[0]!;
-    assert.deepEqual(args.slice(-5), ['--entrypoint', 'node', 'sha256:own', 'dist/server/link/take-away.js', ID]);
+    assert.deepEqual(args.slice(-6), ['--entrypoint', 'node', 'sha256:own', 'dist/server/link/take-away.js', ID, String(UNTIL)]);
     assert.deepEqual(args.filter((a) => a.includes('src=')), ['type=bind,src=/run/user/1000/docker.sock,dst=/var/run/docker.sock']);
     for (const no of ['-v', '--volume', '--volumes-from', '--privileged', '--cap-add', '--pid']) assert.ok(!args.includes(no), no);
     for (const [flag, value] of [['--pull', 'never'], ['--network', 'none'], ['--cap-drop', 'ALL'], ['--security-opt', 'no-new-privileges']] as const) assert.equal(args[args.indexOf(flag) + 1], value);
@@ -83,9 +85,19 @@ describe('a helper removes its own container', () => {
     it(`refuses, and starts nothing, when ${when}`, async (t) => {
       folders(t);
       const d = new Recorded(me(), socket);
-      await assert.rejects(d.startOwnRemoval(KEY, probe), why);
+      await assert.rejects(d.startOwnRemoval(UNTIL, KEY, probe), why);
       assert.deepEqual(d.cli, []);
     });
+
+  it('says when Docker did not tell whether it started', async (t) => {
+    folders(t);
+    class Silent extends Recorded {
+      protected override runDocker = async (): Promise<never> => {
+        throw new Error('timed out');
+      };
+    }
+    await assert.rejects(new Silent(withData(own())).startOwnRemoval(UNTIL, KEY, PROBE), (e) => e instanceof RemovalUnsureError && /timed out/.test(e.message));
+  });
 });
 
 describe('the container that takes it away', () => {
@@ -96,14 +108,18 @@ describe('the container that takes it away', () => {
     return { status: res.status, calls: fs.existsSync(`${dir}/calls`) ? fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') : [] };
   };
   it('stops and removes that one id, without force and without its volumes', (t) => {
-    assert.deepEqual(run(t, [ID], 'exit 0'), { status: 0, calls: [`stop -t 15 ${ID}`, `rm ${ID}`] });
+    assert.deepEqual(run(t, [ID, String(UNTIL)], 'exit 0'), { status: 0, calls: [`stop -t 15 ${ID}`, `rm ${ID}`] });
   });
   it('tries three times, never removes one that did not stop, and says it failed', (t) => {
-    const r = run(t, [ID], '[ "$1" = stop ] && exit 1; exit 0');
+    const r = run(t, [ID, String(UNTIL)], '[ "$1" = stop ] && exit 1; exit 0');
     assert.deepEqual(r, { status: 1, calls: Array.from({ length: 3 }, () => `stop -t 15 ${ID}`) });
   });
-  it('takes nothing but one full id', (t) => {
-    for (const bad of [[], ['quietus'], [ID.slice(0, 12)], [`${ID}0`], [ID, ID], ['-f'], [ID.toUpperCase()]]) assert.deepEqual(run(t, bad, 'exit 0'), { status: 2, calls: [] }, bad.join(' '));
+  it('does nothing once its time is over, also when Docker started it late', (t) => {
+    assert.deepEqual(run(t, [ID, String(Date.now() - 1)], 'exit 0'), { status: 1, calls: [] });
+  });
+  it('takes nothing but one full id and a time', (t) => {
+    const u = String(UNTIL);
+    for (const bad of [[], [ID], ['quietus', u], [ID.slice(0, 12), u], [`${ID}0`, u], [ID, ID], [ID, u, ID], ['-f', u], [ID.toUpperCase(), u], [ID, ''], [ID, 'never']]) assert.deepEqual(run(t, bad, 'exit 0'), { status: 2, calls: [] }, bad.join(' '));
   });
 });
 
@@ -155,6 +171,23 @@ describe('what a helper does when it is asked to go', () => {
     });
     assert.match((await broken.leave()).body.message ?? '', /no such image/);
     await broken.locks.withStackLock('app', 'update', async () => undefined);
+  });
+
+  it('starts nothing new while it is not known whether the removal started, and then goes on', async (t) => {
+    const h = helper(t, async () => {
+      throw new RemovalUnsureError('timed out');
+    });
+    const res = await h.leave();
+    assert.deepEqual([res.status, res.body.error], [409, 'helper-unsure']);
+    await assert.rejects(h.locks.withStackLock('app', 'update', async () => undefined), OperationConflictError);
+    h.db.updateStack('app', { backupSchedule: 'every-12h' });
+    assert.equal(await h.backups.runDueScheduledBackups(), 0);
+    t.mock.method(Date, 'now', () => new Date().getTime() + 91_000);
+    await h.locks.withStackLock('app', 'update', async () => undefined);
+  });
+
+  it('the last try begins early enough to end within the pause', () => {
+    assert.ok(LEAVE_TRY_MS + 15_000 + 5_000 < LEAVE_PAUSE_MS);
   });
 
   it('a main Quietus has no such address', async (t) => {

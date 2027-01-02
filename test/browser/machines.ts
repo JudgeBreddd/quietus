@@ -425,10 +425,23 @@ for (const w of WIDTHS) {
         assert.equal(attic.db.listQueue(10).length, 0);
         await page.goto(`${main.url}/#/m/${there.id}/queue`);
         await page.getByText('A job for one waits here').waitFor();
+        // Nor is there a setting for one: no level, no briefing, no image to get.
+        await page.goto(`${main.url}/#/m/${there.id}/stacks/shop`);
+        const levels = page.getByRole('group', { name: 'Updates', exact: true });
+        await levels.getByText('The big ones wait for you.').waitFor();
+        assert.equal(await levels.getByText('agent-only').count(), 0);
+        await page.goto(`${main.url}/#/m/${there.id}/settings`);
+        await page.locator('[data-check="backups"]').waitFor();
+        assert.equal(await page.locator('[data-check="agent-image"]').count(), 0);
+        assert.equal(await page.getByText('Brief me before big updates').count(), 0);
         // This Quietus offers them as before.
         await open(`${main.url}/#/stacks/photos`);
         await page.getByRole('button', { name: 'Ask the agent' }).waitFor();
         await page.getByRole('button', { name: 'Ask AI first' }).waitFor();
+        await page.getByRole('group', { name: 'Updates', exact: true }).getByText('agent-only').waitFor();
+        await page.goto(`${main.url}/#/settings`);
+        await page.locator('[data-check="agent-image"]').waitFor();
+        await page.getByText('Brief me before big updates').waitFor();
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

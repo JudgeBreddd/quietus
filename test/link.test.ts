@@ -677,7 +677,7 @@ describe('removing a machine and its helper', () => {
     const res = await leave();
     assert.deepEqual([res.status, res.body, listed], [200, place, true]);
     assert.deepEqual((await m.list()).machines, []);
-    assert.deepEqual(h.whole!.docker.calls.filter((c) => c.method === 'startOwnRemoval').map((c) => c.args), [[]], 'nothing from the request reaches it');
+    assert.deepEqual(h.whole!.docker.calls.filter((c) => c.method === 'startOwnRemoval').map((c) => c.args.map((a) => typeof a)), [['number']], 'nothing from the request reaches it');
   });
 
   it('a helper that says it started and stays is not forgotten, and the answer says so', async (t) => {

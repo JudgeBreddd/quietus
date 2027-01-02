@@ -37,7 +37,7 @@ import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { LogsDialog } from './LogsDialog';
 import { PurgeDialog } from './PurgeDialog';
 import { ActionList, Choice, FaceCard, Option } from './StackActions';
-import { LEVEL_INFO, TAG_INFO, TIER_INFO, suggestedTier } from './choices';
+import { LEVEL_INFO, TAG_INFO, TIER_INFO, suggestedTier, tierInfo, tierSaved } from './choices';
 import { stackFace, updateLabel } from '@/lib/stack-face';
 import { SkipDialog } from './SkipDialog';
 import { ReleaseNotesDialog, type ReleaseNotesData } from './ReleaseNotesDialog';
@@ -58,8 +58,7 @@ import {
   OP_NAME,
   type Status,
   stoppedForBackup,
-  TIER_FEEDBACK,
-  TIERS,
+  tiersFor,
 } from './shared';
 import { StackTools } from './StackTools';
 import { StatusBanner } from './StatusBanner';
@@ -167,7 +166,7 @@ export function StackDetail(props: {
     }
   };
   const face = stackFace(selected, agents);
-  const suggested = suggestedTier(selected);
+  const suggested = suggestedTier(selected, agents);
   const isSelf = selected.name === 'quietus' || selected.containers.some((c) => c.name === 'quietus');
   const fileContent = activeFilePath ? (fileDrafts[activeFilePath] ?? '') : '';
   const dirtyPaths = Object.keys(fileDrafts).filter((p) => fileDrafts[p] !== savedFiles[p]);
@@ -986,17 +985,17 @@ export function StackDetail(props: {
                   <SetByLabel label={byLabel.tier} />
                 </div>
                 <div role="group" aria-label="Updates" className="grid gap-1.5 sm:grid-cols-2">
-                  {TIERS.map((tier) => (
+                  {tiersFor(agents, [selected.tier]).map((tier) => (
                     <Choice
                       key={tier}
                       raw={tier}
-                      {...TIER_INFO[tier]}
+                      {...tierInfo(tier, agents)}
                       mark={suggested.tier === tier ? 'Suggested' : undefined}
                       on={selected.tier === tier}
                       disabled={Boolean(byLabel.tier)}
                       onPick={async () => {
                         if (!(await confirmTier(selected, tier))) return;
-                        const text = tierNote(selected.pendingUpdate, tier, TIER_FEEDBACK[tier]);
+                        const text = tierNote(selected.pendingUpdate, tier, tierSaved(tier, agents));
                         saveField(selected.name, { tier }, '', undefined, () => setUndoNote({ group: 'tier', text, previous: { tier: selected.tier }, saved: tier }));
                       }}
                     />

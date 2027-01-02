@@ -10,7 +10,7 @@ import { formatBytes } from '@/lib/utils';
 import { activeSkips, reviewDue, skippedVersion } from '@/lib/skips';
 import { bySize, markWhen } from '@/lib/update-mark';
 import { runningUpdate } from '@shared/failed-update';
-import { getStackStatus, issueContainers, TIERS } from './shared';
+import { getStackStatus, issueContainers, tiersFor } from './shared';
 
 export type StatusFilter = 'all' | 'ok' | 'issue' | 'down' | 'loose' | 'updates' | 'skipped';
 export type SortBy = 'name' | 'issues' | 'ram' | 'cpu';
@@ -36,6 +36,7 @@ export function StackFilterBar(props: {
   allDetectedLabels: string[];
 }) {
   const { folded, search, setSearch, filterTier, setFilterTier, filterStatus, setFilterStatus, sortBy, setSortBy, filterTag, setFilterTag, filterLabel, setFilterLabel, statusCounts, allTags, allDetectedLabels } = props;
+  const agents = useAgents();
   const fold = folded ? 'max-sm:hidden' : '';
   return (
     <div className="space-y-2">
@@ -60,7 +61,7 @@ export function StackFilterBar(props: {
           )}
         </div>
         <div className={`contents ${fold}`}>
-        {['all', ...TIERS].map((t) => (
+        {['all', ...tiersFor(agents, filterTier === 'agent-only' ? ['agent-only'] : [])].map((t) => (
           <Button key={t} size="sm" variant={filterTier === t ? 'default' : 'outline'} aria-pressed={filterTier === t} onClick={() => setFilterTier(t)}>
             {t}
           </Button>

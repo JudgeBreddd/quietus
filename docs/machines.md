@@ -2,7 +2,7 @@
 
 One Quietus can work on more than one machine. The **main** one has the screen. Every other machine runs a **helper**: the same image, without a screen or a login. A helper has its own database, backups and schedule, and keeps following its apps' policies when the main one is off.
 
-> Agents, backups on the main one and updates of the helpers follow in later versions. Until then an agent's job waits in the helper's queue, and the pages of a helper offer no agent.
+> Agents, backups on the main one and updates of the helpers follow in later versions. Until then an agent's job waits in the helper's queue, and the pages of a helper offer no agent and no setting for one.
 
 ## On the screen
 
@@ -85,7 +85,7 @@ A helper's log says why it can't connect.
 **Manage**, **Remove this machine**. Its apps keep running, and nothing of theirs is touched.
 
 - The helper stops and removes its own container, and nothing else: no other container, no volume, network, image or folder. Its data folder and its backups stay, and the screen says where the data folder is. A container cannot remove itself, so the helper starts a second one for a few seconds, from its own image, with only the Docker socket.
-- The main one forgets the machine once the helper said it started and its connection stayed away. If anything goes wrong, the machine stays in the list, and the screen says why and gives the command.
+- The main one forgets the machine once the helper said it started and its connection stayed away. If anything goes wrong, the machine stays in the list, and the screen says why and gives the command. When Docker does not say whether the removal started, the helper starts nothing new for a minute and a half, and then works on if it is still there.
 - It refuses while an update, a backup or a restore runs there, and below the level "Everything". It also refuses when the helper reaches Docker by another way than a mounted socket, or keeps its data inside the container.
 - A machine that is off is only taken off the list. Its helper goes on by itself until you remove it there: `docker stop quietus && docker rm quietus`.
 - If you started the helper from a compose file, delete that file too. The next `docker compose up` would start it again.

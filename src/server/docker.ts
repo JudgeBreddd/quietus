@@ -298,6 +298,9 @@ export class StackHeldError extends ComposeNotStartedError {
   override name = 'StackHeldError';
 }
 
+/** The order to remove this helper was given, and Docker did not say that it was taken: it may run or not. */
+export class RemovalUnsureError extends Error {}
+
 export class DockerClient {
   private static readonly noHold = (): string | null => null;
   private readonly tcpEndpoint: { hostname: string; port: number } | null;
@@ -706,9 +709,10 @@ export class DockerClient {
   /**
    * 0.4.0: starts the short-lived container that stops and removes this helper's own one (link/take-away.ts), and answers once
    * that runs. It is Quietus's own image by id, never pulled, with no network, no host folder and only the Docker socket.
-   * Nothing here comes from a request.
+   * Nothing here comes from a request. It begins nothing after `until` (ms since 1970). A failure of the start itself is a
+   * RemovalUnsureError: Docker may have taken the order all the same.
    */
-  async startOwnRemoval(key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
+  async startOwnRemoval(until: number, key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
     const { id, image, socket, outside, container, dataFolder } = await this.ownHelper(key, probe);
     if (!image) throw new Error('Docker does not say which image it runs');
     if (!outside) throw new Error('its data or its backups are inside its container, and would go with it');
@@ -716,8 +720,10 @@ export class DockerClient {
     await this.runDocker([
       'run', '-d', '--rm', '--pull', 'never', '--label', 'quietus.helper=leave', '--label', 'quietus-helper=1', '--label', helperOwnerLabel(), '--network', 'none',
       '--name', `quietus-leave-${crypto.randomUUID().slice(0, 8)}`, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m', '--pids-limit', '64',
-      '--mount', `type=bind,src=${socket},dst=/var/run/docker.sock`, '--entrypoint', 'node', image, 'dist/server/link/take-away.js', id,
-    ], 30_000);
+      '--mount', `type=bind,src=${socket},dst=/var/run/docker.sock`, '--entrypoint', 'node', image, 'dist/server/link/take-away.js', id, String(until),
+    ], 30_000).catch((e: unknown) => {
+      throw new RemovalUnsureError(e instanceof Error ? e.message : String(e));
+    });
     return { container, dataFolder };
   }
 

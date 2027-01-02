@@ -2378,7 +2378,7 @@ export function createApp(deps: AppDeps) {
 
   // U02: read again on every open, so a fixed mount or a downloaded image shows at once.
   uiApi.get('/setup-check', async (c) => {
-    const body: SetupCheckResponse = { checks: await setupChecks({ db, docker, stacksDir: cfg.stacksDir, backupsDir: cfg.backupsDir, freeBytes: backups.freeBytes }) };
+    const body: SetupCheckResponse = { checks: await setupChecks({ db, docker, stacksDir: cfg.stacksDir, backupsDir: cfg.backupsDir, freeBytes: backups.freeBytes, agents: !deps.helper }) };
     return c.json(body);
   });
 

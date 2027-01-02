@@ -14,6 +14,8 @@ export async function setupChecks(deps: {
   stacksDir: string;
   backupsDir: string;
   freeBytes: (dir: string) => number;
+  /** Whether agents run here: without them their image is not asked for. */
+  agents: boolean;
 }): Promise<SetupCheck[]> {
   const { db, docker, stacksDir, backupsDir } = deps;
   const dockerOk = await docker.ping().catch(() => false);
@@ -41,7 +43,7 @@ export async function setupChecks(deps: {
     checks.push({ id: 'backups', ok: false, message: `Quietus cannot write to the backups folder ${backupsDir}: ${why(err)}` });
   }
 
-  if (dockerOk) checks.push(await agentImageCheck(db, docker));
+  if (dockerOk && deps.agents) checks.push(await agentImageCheck(db, docker));
   return checks;
 }
 

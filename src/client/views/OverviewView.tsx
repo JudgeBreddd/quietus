@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
-import { NO_AGENTS, useApi, useMachine } from '@/lib/machine';
+import { NO_AGENTS, useAgents, useApi, useMachine } from '@/lib/machine';
 import { stackHash } from '@/lib/route';
 import { SkippedUpdateRow } from '@/components/skipped-update';
 import { activeSkips, reviewDue } from '@/lib/skips';
@@ -18,10 +18,9 @@ import { ProofNote } from '@/components/ProofNote';
 import { actorLabel, backupNotes, formatBytes, formatRelative } from '@/lib/utils';
 import { needsYou } from '@/lib/needs-you';
 import { NeedsYou } from './NeedsYou';
-import { TIER_INFO } from './stacks/choices';
-import { getStackStatus, issueContainers, suggestedTierId } from './stacks/shared';
+import { TIER_INFO, tierInfo } from './stacks/choices';
+import { getStackStatus, issueContainers, suggestedTierId, tiersFor } from './stacks/shared';
 
-const INBOX_TIERS: UpdateTier[] = ['auto-all', 'auto-minor', 'agent-only', 'pinned'];
 const INBOX_FIRST = 6;
 
 // X15: recharts is its own file, fetched after the Overview first renders, not with the first page.
@@ -104,6 +103,8 @@ export function OverviewView(props: {
 
   const inboxStacks = unassigned.filter((s) => s.composeFile !== null);
   const looseContainers = unassigned.filter((s) => s.composeFile === null);
+  const agents = useAgents();
+  const inboxTiers = tiersFor(agents).filter((t) => t !== 'unassigned');
   const shownInbox = showAllInbox ? inboxStacks : inboxStacks.slice(0, INBOX_FIRST);
 
   async function acceptAll() {
@@ -112,7 +113,7 @@ export function OverviewView(props: {
       const done: string[] = [];
       for (const s of inboxStacks) {
         if (s.labelFields?.tier) continue; // U07: its compose label decides
-        await api.updateStack(s.name, { tier: suggestedTierId(s) });
+        await api.updateStack(s.name, { tier: suggestedTierId(s, agents) });
         done.push(s.name);
       }
       setAccepted(done);
@@ -127,7 +128,7 @@ export function OverviewView(props: {
       // only the ones still on the suggestion: a tier the owner changed since is theirs
       for (const name of accepted) {
         const s = stacks.find((x) => x.name === name);
-        if (s && s.tier === suggestedTierId(s)) await api.updateStack(name, { tier: 'unassigned' });
+        if (s && s.tier === suggestedTierId(s, agents)) await api.updateStack(name, { tier: 'unassigned' });
       }
       setAccepted([]);
       await onRefresh();
@@ -235,9 +236,9 @@ export function OverviewView(props: {
             </div>
             {inboxStacks.length > 0 && (
               <ul className="space-y-0.5 text-xs text-muted-foreground">
-                {INBOX_TIERS.map((t) => (
+                {inboxTiers.map((t) => (
                   <li key={t}>
-                    <span className="font-medium text-foreground">{TIER_INFO[t].name}</span> <span className="font-mono">{t}</span>: {TIER_INFO[t].does}
+                    <span className="font-medium text-foreground">{TIER_INFO[t].name}</span> <span className="font-mono">{t}</span>: {tierInfo(t, agents).does}
                   </li>
                 ))}
               </ul>
@@ -249,7 +250,7 @@ export function OverviewView(props: {
                 <Button size="sm" onClick={() => void acceptAll()}>
                   Accept all suggestions
                 </Button>
-                <span className="text-xs text-muted-foreground">The highlighted button on each row is the suggestion: an agent checks each update of a database, the rest gets small updates only.</span>
+                <span className="text-xs text-muted-foreground">The highlighted button on each row is the suggestion: {agents ? 'an agent checks each update of a database, the rest gets small updates only.' : 'small updates only, with a backup first.'}</span>
               </div>
             )}
             {inboxError && (
@@ -258,7 +259,7 @@ export function OverviewView(props: {
               </p>
             )}
             {shownInbox.map((s) => {
-              const suggested = suggestedTierId(s);
+              const suggested = suggestedTierId(s, agents);
               return (
                 <div
                   key={s.name}
@@ -272,7 +273,7 @@ export function OverviewView(props: {
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {INBOX_TIERS.map((tier) => (
+                    {inboxTiers.map((tier) => (
                       <Button
                         key={tier}
                         size="sm"
