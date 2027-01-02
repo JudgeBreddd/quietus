@@ -1,4 +1,4 @@
-FROM node:22-slim AS builder
+FROM node:26-slim AS builder
 WORKDIR /app
 
 RUN corepack enable && corepack prepare pnpm@10 --activate
@@ -20,7 +20,7 @@ ARG QUIETUS_BUILD_ID=""
 LABEL quietus.stage=builder quietus.build=$QUIETUS_BUILD_ID
 
 # The packages the server runs on, from the same lockfile and without the build tools.
-FROM node:22-slim AS deps
+FROM node:26-slim AS deps
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@10 --activate
 COPY package.json pnpm-lock.yaml ./
@@ -28,7 +28,7 @@ RUN pnpm install --frozen-lockfile --prod
 ARG QUIETUS_BUILD_ID=""
 LABEL quietus.stage=builder quietus.build=$QUIETUS_BUILD_ID
 
-FROM node:22-slim AS runtime
+FROM node:26-slim AS runtime
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
