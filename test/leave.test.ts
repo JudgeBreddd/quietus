@@ -115,6 +115,16 @@ describe('a helper removes its own container', () => {
       const run = d.cli[0]!;
       assert.deepEqual(d.cli.slice(1), [['rm', '-f', run[run.indexOf('--name') + 1]!]]);
     });
+  it('says in few words why it did not start, never with the command', async (t) => {
+    for (const [e, said] of [[{ killed: true, stderr: '' }, 'Docker did not answer in time'], [{ stderr: 'WARNING: x\nError: No such image: y\n' }, 'Error: No such image: y']] as const) {
+      const { gone } = broken(t, {
+        run: () => {
+          throw Object.assign(new Error('Command failed: docker run -d --rm'), e);
+        },
+      });
+      assert.equal((await gone).message, said);
+    }
+  });
   it('a go that failed or timed out: its container is removed by its id, whatever its name is by then', async (t) => {
     const { d, gone } = broken(t, { rename: fails('timed out') });
     assert.ok(!((await gone) instanceof RemovalUnsureError));
@@ -287,7 +297,7 @@ describe('what a helper does when it is asked to go', () => {
       assert.equal(await h.locks.withGlobalLock('x', 'x', async () => 'ran'), 'ran');
     });
     go();
-    await assert.rejects(left, StoppingError);
+    await assert.rejects(left, (e) => e instanceof StoppingError && /may be about to be removed/.test(e.message));
   });
 
   it('a main Quietus has no such address', async (t) => {

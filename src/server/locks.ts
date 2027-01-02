@@ -17,11 +17,11 @@ export class OperationConflictError extends Error {
   }
 }
 
-/** Docker asked Quietus to stop: nothing new starts. Callers treat it as any other busy stack. */
+/** Docker asked Quietus to stop, or this helper is being removed: nothing new starts. Callers treat it as any other busy stack. */
 export class StoppingError extends OperationConflictError {
-  constructor(target: string) {
+  constructor(target: string, leaving = false) {
     super(target, 'stopping');
-    this.message = 'Quietus is stopping, so nothing new starts. Try again when it is back.';
+    this.message = leaving ? 'This helper may be about to be removed, so nothing new starts. If it is still there in a minute and a half, try again.' : 'Quietus is stopping, so nothing new starts. Try again when it is back.';
     this.name = 'StoppingError';
   }
 }
@@ -77,7 +77,7 @@ export class OperationLockManager {
     if (!this.stopping && !this.paused()) return;
     // Only work that still runs: a step left over from work that ended holds nothing any more.
     const live = [...this.stackLocks.values()].some((h) => this.held.getStore()?.has(h));
-    if (!live) throw new StoppingError(target);
+    if (!live) throw new StoppingError(target, !this.stopping);
   }
 
   /** What runs on the stack now, for the page; null when nothing does. */

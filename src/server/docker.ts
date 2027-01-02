@@ -735,7 +735,9 @@ export class DockerClient {
       taker = stdout.trim();
       await this.runDocker(['rename', taker, `${name}-go`], 10_000);
     } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
+      // Not the message as it is: it repeats the whole command.
+      const { killed, stderr } = e as { killed?: unknown; stderr?: unknown };
+      const why = killed === true ? 'Docker did not answer in time' : String(stderr ?? '').trim().split('\n').pop() || (e instanceof Error ? e.message : String(e));
       await this.runDocker(['rm', '-f', taker], 15_000).catch((e2: unknown) => {
         if (!/No such container/i.test(e2 instanceof Error ? e2.message : String(e2))) throw new RemovalUnsureError(why);
       });
