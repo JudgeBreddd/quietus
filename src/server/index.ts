@@ -66,7 +66,7 @@ const worker = new WorkQueueWorker(db, docker, updater, events, internalApiUrl, 
 const monitor = new HealthMonitor(db, docker, updater, () => events.broadcast('state', { at: Date.now() }), cfg.stacksDir);
 
 const link = join ? undefined : new LinkMain(new MachineStore(db.sqlite), cfg.dataDir);
-const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, moves, moveScheduler } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, ...(link ? { link } : { helper: true }) });
+const { app, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, moves, moveScheduler, fleet } = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, ...(link ? { link } : { helper: true }) });
 // C05 step 4: the failure ladder asks an agent on a copy, only with `agentOnFailedUpdate` on and a provider that can run.
 wireAskAgent(updater, agentSessions, recipes, db);
 
@@ -114,6 +114,7 @@ await startBackground({
     moveScheduler.longWaits();
     await moves.daily();
   },
+  ...(fleet ? { machineTick: () => fleet.lookAll() } : {}),
 }, off);
 
 const listening = (info: net.AddressInfo) => console.log(`Quietus listening on http://${info.address}:${info.port} | Silence is the baseline.`);

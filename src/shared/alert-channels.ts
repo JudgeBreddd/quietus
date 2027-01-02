@@ -1,4 +1,4 @@
-import type { QuietusSettings } from './types.js';
+import type { ShownSettings } from './types.js';
 
 export type AlertChannelId = 'discord' | 'generic' | 'ntfy' | 'gotify' | 'apprise';
 
@@ -21,5 +21,8 @@ export const ALERT_CHANNELS: AlertChannel[] = [
   { id: 'generic', said: 'the generic webhook', url: 'genericWebhookUrl', status: 'genericWebhookStatus' },
 ];
 
+/** Is this setting filled in, shown or not? */
+export const isSet = (settings: ShownSettings, key: AlertChannel['url'] | 'heartbeatUrl'): boolean => Boolean(settings[key].trim()) || Boolean(settings.hiddenSettings?.includes(key));
+
 /** Channels with an address in the settings. */
-export const configuredChannels = (settings: QuietusSettings): AlertChannel[] => ALERT_CHANNELS.filter((ch) => settings[ch.url].trim());
+export const configuredChannels = (settings: ShownSettings): AlertChannel[] => ALERT_CHANNELS.filter((ch) => isSet(settings, ch.url));

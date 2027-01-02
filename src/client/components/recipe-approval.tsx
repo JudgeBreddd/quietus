@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { formatRelative } from '@/lib/utils';
 import { rehearsalBadge, rowForRecipe, stepText, type RecipeView, type RehearsalRowView } from '@/lib/rehearsal';
 import type { PendingUpdate } from '@shared/types';
@@ -61,6 +61,7 @@ export function RecipeApprovalDialog({
   onClose: () => void;
   onApprove: () => void;
 }) {
+  const api = useApi();
   // undefined: loading; null: the recipe is gone (404) or no longer parses.
   const [recipe, setRecipe] = useState<RecipeView | null | undefined>(undefined);
   const [row, setRow] = useState<RehearsalRowView | null>(null);

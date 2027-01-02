@@ -3,13 +3,14 @@ import type { ApiAccessTier, BackupSchedule, StackRecord, UpdateTier } from '@sh
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 import { LEVEL_INFO, TAG_INFO, TIER_INFO } from './choices';
 import { API_TIERS, BACKUP_SCHEDULES, COMMON_TAGS, detectStackStatefulness, TIERS } from './shared';
 
 /** Bulk Policy Modal */
 export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: boolean) => void; stacks: StackRecord[]; onRefresh: () => Promise<void> }) {
+  const api = useApi();
   const { open: bulkOpen, onOpenChange: setBulkOpen, stacks, onRefresh } = props;
   const [bulkSelected, setBulkSelected] = useState<string[]>([]);
   const [bulkTier, setBulkTier] = useState<UpdateTier | ''>('');

@@ -7,7 +7,8 @@ import { InfoTip } from '@/components/info-tip';
 import { confirmActing, SetupCheckList } from '@/components/setup-check';
 import { Input, Switch, Textarea } from '@/components/inputs';
 import { confirmAction } from '@/lib/confirm';
-import { api } from '@/lib/api';
+import { apiRoot } from '@/lib/api';
+import { useApi, useMachine } from '@/lib/machine';
 import { SavedTick, useSaved } from '@/lib/saved';
 import { AlertSettings } from './AlertSettings';
 import { PhoneAlerts } from './PhoneAlerts';
@@ -28,6 +29,9 @@ export function SettingsView(props: {
   settings: QuietusSettings;
   onSave: (patch: Partial<QuietusSettings>) => Promise<void>;
 }) {
+  const api = useApi();
+  // What only makes sense here: the page's own look, this browser's alerts, keys and webhooks (a helper opens no port).
+  const machine = useMachine();
   const { settings } = props;
   const { save: onSave, state: saved } = useSaved(props.onSave, settings);
   const [stopText, setStopText] = useState(() => (settings.ladderStopPatterns ?? []).join('\n'));
@@ -48,6 +52,7 @@ export function SettingsView(props: {
   const [urlSecretRefusedAt, setUrlSecretRefusedAt] = useState<string | null>(null);
 
   useEffect(() => {
+    if (machine) return;
     void api.detectedWatchers().then((res) => setDetected(res.detected)).catch(() => undefined);
     void api.operatorKeys().then((res) => setApiKeys(res.keys)).catch(() => undefined);
     void api.urlSecretRefused().then((res) => setUrlSecretRefusedAt(res.at)).catch(() => undefined);
@@ -70,7 +75,7 @@ export function SettingsView(props: {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">Watchers, backups, alert webhooks, DUWOP themes, and login options.</p>
+        <p className="text-sm text-muted-foreground">{machine ? `How Quietus works on ${machine.name}.` : 'Watchers, backups, alert webhooks, DUWOP themes, and login options.'}</p>
       </div>
 
       {/* U02 */}
@@ -98,6 +103,7 @@ export function SettingsView(props: {
       </Card>
 
       {/* Pluggable Watcher */}
+      {!machine && (
       <Card>
         <CardHeader>
           <div className="flex items-center gap-1.5">
@@ -278,6 +284,7 @@ export function SettingsView(props: {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* C04: rehearsed updates */}
       <Card data-testid="settings-rehearsal">
@@ -506,9 +513,10 @@ export function SettingsView(props: {
       </Card>
 
       <AlertSettings settings={settings} onSave={onSave} saved={saved} />
-      <PhoneAlerts />
+      {!machine && <PhoneAlerts />}
 
       {/* Real DUWOP Theme Picker */}
+      {!machine && (
       <Card>
         <CardHeader>
           <div className="flex items-center gap-1.5">
@@ -535,8 +543,10 @@ export function SettingsView(props: {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* External Operator API (for normal agents & scripts) */}
+      {!machine && (
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-4">
@@ -654,6 +664,7 @@ export function SettingsView(props: {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* R34: Trusted writers */}
       <Card>
@@ -816,9 +827,10 @@ export function SettingsView(props: {
       {/* Auth & Export */}
       <Card>
         <CardHeader>
-          <CardTitle>Authentication & Config Export</CardTitle>
+          <CardTitle>{machine ? 'Config Export' : 'Authentication & Config Export'}</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-wrap items-end justify-between gap-4">
+          {!machine && (
           <div className="w-full max-w-sm space-y-1">
             <label className="flex items-center gap-1 text-xs font-medium">
               Trusted Proxy Header
@@ -831,8 +843,9 @@ export function SettingsView(props: {
                 : 'Off. To skip a second login behind a sign-in proxy, set QUIETUS_TRUST_PROXY_HEADER (like Remote-User) in the container environment and restart.'}
             </p>
           </div>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" nativeButton={false} render={<a href="/api/config/export" download="quietus-config.json" />}>
+            <Button variant="outline" size="sm" nativeButton={false} render={<a href={`${apiRoot(machine?.id ?? null)}/config/export`} download="quietus-config.json" />}>
               Export JSON Config
             </Button>
             <ImportConfig />

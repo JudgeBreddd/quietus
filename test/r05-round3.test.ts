@@ -508,12 +508,14 @@ describe('R05 round 3 P1-2: only a folder Quietus sees at the same host path is 
 describe('R05 round 3 P1-3: any restore that fails after the stop or once the load began holds the stack', () => {
   it('a custom restore command that fails holds the stack, whoever called the restore', async (t) => {
     const h = host(t, []);
-    h.db.updateStack('app', { customRestoreCmd: 'exit 7' });
+    h.db.updateStack('app', { customRestoreCmd: 'echo no such dump >&2; exit 7 # MARKER' });
     const b: BackupRecord = { id: 'cust0001', stackName: 'app', driver: 'custom', backend: 'zstd', fromTag: '3.20', location: h.dir, sizeBytes: 1, createdAt: '2026-01-01T00:00:00Z', verified: true };
     h.db.addBackup(b);
     const out = await settle(h.mgr.restoreBackup(h.stack(), b.id));
     assert.notEqual(out.err, null);
     assert.match(h.db.getStack('app')?.hold?.reason ?? '', /restore of backup cust0001 \(3\.20\) failed/);
+    assert.match(h.db.getStack('app')?.hold?.reason ?? '', /exit code 7\. no such dump/);
+    assert.ok(!h.db.getStack('app')?.hold?.reason.includes('MARKER'), 'the command itself is not in the hold');
     assert.deepEqual(h.ops, ['stop app'], 'the app was started after the failed restore');
   });
 

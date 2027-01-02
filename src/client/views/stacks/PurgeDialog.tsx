@@ -3,7 +3,7 @@ import type { StackRecord } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 
 /** Deletes an app from the server; says what goes and what stays behind (0.3.0). */
 export function PurgeDialog(props: {
@@ -17,6 +17,7 @@ export function PurgeDialog(props: {
   /** After a purge: the detail reloads the stack. */
   onPurged: () => Promise<void>;
 }) {
+  const api = useApi();
   const { open: purgeOpen, onOpenChange: setPurgeOpen, stack: selected, busy, setBusy, setStatusMsg, onRefresh, onPurged } = props;
   const [purgeVolumes, setPurgeVolumes] = useState(false);
   const [purgeImages, setPurgeImages] = useState(false);

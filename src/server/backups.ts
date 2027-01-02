@@ -11,6 +11,7 @@ import { hostVisible, pathWithin, resolveHostPath } from './compose-args.js';
 import { heldMessage } from '../shared/failed-update.js';
 import { containerDbKind, dumpCommand, scanDump } from './rehearsal/mounts.js';
 import { helperOwnerLabel } from './sandbox.js';
+import { redactSecrets } from './redact.js';
 import { PROOF_DIR_PREFIX, ProofFailed, proveBackup, removeTree } from './backup-proof.js';
 import { type DumpFiles, LISTING_MAX, loadDatabase, MANIFEST, runWithInput, zstdOut } from './dump-files.js';
 
@@ -98,6 +99,26 @@ function fmtBytes(n: number): string {
     i += 1;
   }
   return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+/**
+ * Runs a stack's own command. It can hold a password, and what goes wrong ends up in answers, holds and the work log:
+ * the error has the exit code and the end of stderr, never the command. The shell's own lines (`sh: 1: word: not found`)
+ * quote it, so what they share with it is left out of them.
+ */
+async function ownCommand(what: 'backup' | 'restore', command: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  try {
+    await execFileAsync('sh', ['-c', command], { env: { ...process.env, ...env }, timeout: timeoutMs });
+  } catch (err) {
+    const e = err as { code?: unknown; killed?: boolean; signal?: unknown; stderr?: unknown };
+    const how = e.killed && e.signal ? `was stopped after ${Math.round(timeoutMs / 60_000)} minutes` : typeof e.code === 'number' ? `ended with exit code ${e.code}` : `did not run to its end (${String(e.code ?? e.signal ?? 'unknown')})`;
+    const said = String(e.stderr ?? '')
+      .replaceAll(command, '[the command]')
+      .split('\n')
+      .map((l) => (/^sh: (line )?\d+: /.test(l) ? l.replace(/[^\s:"'`]{3,}/g, (w) => (command.includes(w) ? '[...]' : w)) : l))
+      .join('\n');
+    throw new Error(`The stack's own ${what} command ${how}. ${redactSecrets(said).trim().slice(-1_000) || 'It said nothing.'}`);
+  }
 }
 
 export class BackupManager {
@@ -295,10 +316,7 @@ export class BackupManager {
 
     try {
       if (driver === 'custom' && stack.customBackupCmd) {
-        await execFileAsync('sh', ['-c', stack.customBackupCmd], {
-          env: { ...process.env, QUIETUS_STACK: stack.name, QUIETUS_BACKUP_DIR: dir, QUIETUS_FROM_TAG: fromTag },
-          timeout: 300_000,
-        });
+        await ownCommand('backup', stack.customBackupCmd, { QUIETUS_STACK: stack.name, QUIETUS_BACKUP_DIR: dir, QUIETUS_FROM_TAG: fromTag }, 300_000);
       } else if ((driver === 'postgres' || driver === 'mysql') && targetContainer) {
         // R17: every dump streams through zstd into its file, then is read back; one that cannot be is not a backup.
         const dump = await this.dumpDatabase(driver, targetContainer, dir, restoreTimeoutMs(settings));
@@ -804,10 +822,7 @@ export class BackupManager {
         // 3-5. Empty, load and verify.
         loadStarted = true;
         if (custom) {
-          await execFileAsync('sh', ['-c', stack.customRestoreCmd!], {
-            env: { ...process.env, QUIETUS_STACK: stack.name, QUIETUS_BACKUP_PATH: backup.location },
-            timeout: timeoutMs,
-          });
+          await ownCommand('restore', stack.customRestoreCmd!, { QUIETUS_STACK: stack.name, QUIETUS_BACKUP_PATH: backup.location }, timeoutMs);
         } else {
           for (const f of folders) {
             await f.folder.load(f.artifact);

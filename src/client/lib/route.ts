@@ -1,19 +1,22 @@
 /**
  * X08: where the UI is, kept in the URL hash (no router library): #/overview, #/queue, #/stacks, #/stacks/<name> and
  * #/stacks/<name>/<files|images>. A reload keeps the place, Back goes back, and a link opens a stack. The hash, not a
- * path, because the server serves one page and a hash never reaches it.
+ * path, because the server serves one page and a hash never reaches it. What belongs to another machine has its id in
+ * front (#/m/<id>/stacks/<name>), so the same app on two machines has two addresses; #/machines is the list of them all.
  */
 import { useCallback, useSyncExternalStore } from 'react';
 
-export type View = 'overview' | 'stacks' | 'queue' | 'agents' | 'settings' | 'docs';
+export type View = 'overview' | 'stacks' | 'queue' | 'agents' | 'settings' | 'docs' | 'machines';
 export type StackTab = 'policy' | 'files' | 'images-logs';
 export interface Route {
+  /** The id of another machine; null is this Quietus itself. */
+  machine: string | null;
   view: View;
   stack: string | null;
   tab: StackTab;
 }
 
-const VIEWS: readonly View[] = ['overview', 'stacks', 'queue', 'agents', 'settings', 'docs'];
+const VIEWS: readonly View[] = ['overview', 'stacks', 'queue', 'agents', 'settings', 'docs', 'machines'];
 const SLUG: Record<StackTab, string> = { policy: 'policy', files: 'files', 'images-logs': 'images' };
 const TAB_OF_SLUG: Record<string, StackTab> = { policy: 'policy', files: 'files', images: 'images-logs' };
 
@@ -29,15 +32,22 @@ export function parseHash(hash: string): Route {
         return p;
       }
     });
+  let machine = parts[0] === 'm' && /^[0-9a-f]{32}$/.test(parts[1] ?? '') ? parts[1]! : null;
+  if (machine) parts.splice(0, 2);
   const view = VIEWS.find((v) => v === parts[0]) ?? 'overview';
-  if (view !== 'stacks') return { view, stack: null, tab: 'policy' };
-  return { view, stack: parts[1] ?? null, tab: TAB_OF_SLUG[parts[2] ?? ''] ?? 'policy' };
+  if (view === 'machines') machine = null;
+  if (view !== 'stacks') return { machine, view, stack: null, tab: 'policy' };
+  return { machine, view, stack: parts[1] ?? null, tab: TAB_OF_SLUG[parts[2] ?? ''] ?? 'policy' };
 }
 
 export function toHash(r: Route): string {
-  if (r.view !== 'stacks' || !r.stack) return `#/${r.view}`;
-  return `#/stacks/${encodeURIComponent(r.stack)}${r.tab === 'policy' ? '' : `/${SLUG[r.tab]}`}`;
+  const at = r.machine ? `#/m/${r.machine}` : '#';
+  if (r.view !== 'stacks' || !r.stack) return `${at}/${r.view}`;
+  return `${at}/stacks/${encodeURIComponent(r.stack)}${r.tab === 'policy' ? '' : `/${SLUG[r.tab]}`}`;
 }
+
+/** The link to a stack's page. */
+export const stackHash = (machine: { id: string } | null, stack: string): string => toHash({ machine: machine?.id ?? null, view: 'stacks', stack, tab: 'policy' });
 
 /** Each entry the UI pushes carries its number in history.state, so a Back that is refused can be undone exactly. */
 const entryNo = (): number | null => {
@@ -81,7 +91,7 @@ if (typeof window !== 'undefined') {
     let at = entryNo();
     const a = parseHash(committed);
     const b = parseHash(next);
-    const free = confirmed === next || !leaveGuard || (a.view === b.view && a.stack === b.stack);
+    const free = confirmed === next || !leaveGuard || (a.machine === b.machine && a.view === b.view && a.stack === b.stack);
     if (!free && at === null) {
       // A typed hash has no entry number. Number it now (one past the last), so the guard undoes it like any other step.
       at = lastAt + 1;
@@ -138,7 +148,8 @@ export function useRoute(): { route: Route; go: (r: Partial<Route> & { view?: Vi
   const route = parseHash(hash);
   const go = useCallback((r: Partial<Route>, opts?: { replace?: boolean }) => {
     const cur = parseHash(committed);
-    navigate({ view: r.view ?? cur.view, stack: r.stack === undefined ? (r.view && r.view !== cur.view ? null : cur.stack) : r.stack, tab: r.tab ?? 'policy' }, opts);
+    const moves = (r.view && r.view !== cur.view) || (r.machine !== undefined && r.machine !== cur.machine);
+    navigate({ machine: r.machine === undefined ? cur.machine : r.machine, view: r.view ?? cur.view, stack: r.stack === undefined ? (moves ? null : cur.stack) : r.stack, tab: r.tab ?? 'policy' }, opts);
   }, []);
   return { route, go };
 }

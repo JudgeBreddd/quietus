@@ -9,10 +9,11 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item';
 import { InfoTip } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { actorLabel, copyText, formatRelative } from '@/lib/utils';
 
 export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[]; onRefresh: () => Promise<void> }) {
+  const api = useApi();
   const { queue, workLogs, onRefresh } = props;
   const [filterActor, setFilterActor] = useState<string>('all');
   const [filterOutcome, setFilterOutcome] = useState<string>('all');

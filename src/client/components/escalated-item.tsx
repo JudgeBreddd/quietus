@@ -3,7 +3,8 @@ import { useState } from 'react';
 import type { QueueItem } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { useApi, useMachine } from '@/lib/machine';
+import { stackHash } from '@/lib/route';
 import { confirmAction } from '@/lib/confirm';
 import { formatRelative } from '@/lib/utils';
 
@@ -12,6 +13,8 @@ import { formatRelative } from '@/lib/utils';
  * again) and Dismiss (accept that it failed). The Overview and the Queue page both show it through this one component.
  */
 export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise<void> }) {
+  const api = useApi();
+  const machine = useMachine();
   const { item: q, onRefresh } = props;
   const [busy, setBusy] = useState<'retry' | 'dismiss' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +36,7 @@ export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise
     <div data-testid="escalated-item" className="space-y-2 rounded-md border border-danger/40 bg-danger/5 px-3 py-2.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <a href={`#/stacks/${encodeURIComponent(q.stackName)}`} className="font-medium underline-offset-2 hover:underline">
+          <a href={stackHash(machine, q.stackName)} className="font-medium underline-offset-2 hover:underline">
             {q.stackName}
           </a>
           <Badge variant="outline">{q.kind}</Badge>
@@ -65,6 +68,7 @@ export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise
 
 /** Dismiss all: closes every escalated job at once; the work log keeps them. */
 export function DismissAllEscalated(props: { count: number; onRefresh: () => Promise<void> }) {
+  const api = useApi();
   const [busy, setBusy] = useState(false);
   if (props.count < 2) return null;
   return (

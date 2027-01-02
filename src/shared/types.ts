@@ -448,6 +448,9 @@ export interface TrustedWriter {
   target: string;
 }
 
+/** Settings as a page has them. Another machine's secret ones come empty; `hiddenSettings` names those that are filled in (app.ts settingsFor). */
+export type ShownSettings = QuietusSettings & { hiddenSettings?: string[] };
+
 export interface QuietusSettings {
   theme: ThemeId;
   watcherKind: WatcherKind;

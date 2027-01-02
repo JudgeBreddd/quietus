@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { RecipeApprovalDialog } from '@/components/recipe-approval';
-import { api, type UpdateOptions } from '@/lib/api';
+import type { UpdateOptions } from '@/lib/api';
+import { nameOn, useApi, useMachine } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 import { activeSkips } from '@/lib/skips';
 import { setLeaveGuard, useRoute } from '@/lib/route';
@@ -21,6 +22,8 @@ import { type SortBy, StackFilterBar, StackList, type StatusFilter } from './sta
 
 /** The Stacks screen: header, filters, the list, the selected stack's detail, and the dialogs the header opens. */
 export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; labelRules?: LabelRule[]; onRefresh: () => Promise<void> }) {
+  const api = useApi();
+  const machine = useMachine();
   const { stacks, queue = [], labelRules = [], onRefresh } = props;
   // X08: the open stack and its tab are the URL (#/stacks/<name>/<tab>), so a reload and a link land on the same stack.
   const { route, go } = useRoute();
@@ -341,7 +344,7 @@ export function StacksView(props: { stacks: StackRecord[]; queue?: QueueItem[]; 
       {/* The detail is a side sheet (full width on a phone) on the shared Radix dialog. */}
       <Dialog open={!!shown} onOpenChange={(o) => !o && void requestClose()}>
         {shown && (
-          <DialogContent title={shown.name} className="top-0 right-0 left-auto h-full max-h-none w-full max-w-none translate-x-0 translate-y-0 rounded-none border-y-0 border-r-0 p-3 sm:p-5 lg:max-w-3xl">
+          <DialogContent title={nameOn(shown.name, machine)} className="top-0 right-0 left-auto h-full max-h-none w-full max-w-none translate-x-0 translate-y-0 rounded-none border-y-0 border-r-0 p-3 sm:p-5 lg:max-w-3xl">
             <Button variant="outline" size="sm" className="mb-3 lg:hidden" onClick={() => void requestClose()}>
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to stacks

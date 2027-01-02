@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
+import type { MachineView } from '@shared/machine-levels';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
 import { type ConfirmNameRequest, setConfirmNameAsker } from '@/lib/api';
+import { nameOn } from '@/lib/machine';
 
 /** Guard action (src/server/guard.ts) -> what the dialog says and what its button says. */
 const WORDS: Record<string, { phrase: string; button: string }> = {
@@ -24,7 +26,7 @@ const WORDS: Record<string, { phrase: string; button: string }> = {
  * C02: the one typed-name confirm for a protected stack. Mounted once in App; apiFetch opens it on any
  * 409 confirm-name and resends the request with the typed name in the X-Confirm-Name header.
  */
-export function ConfirmNameDialog() {
+export function ConfirmNameDialog({ machines }: { machines: MachineView[] }) {
   const [req, setReq] = useState<ConfirmNameRequest | null>(null);
   const [typed, setTyped] = useState('');
   const resolveRef = useRef<((name: string | null) => void) | null>(null);
@@ -50,6 +52,7 @@ export function ConfirmNameDialog() {
   };
 
   const words = WORDS[req?.action ?? ''] ?? { phrase: 'change', button: 'Confirm' };
+  const there = machines.find((m) => m.id === req?.machine);
   const matches = req !== null && typed === req.stack;
 
   return (
@@ -57,8 +60,8 @@ export function ConfirmNameDialog() {
       {req && (
         <DialogContent
           className="max-w-md"
-          title={`${req.stack} is protected${req.step && req.of ? ` (${req.step} of ${req.of})` : ''}`}
-          description={`You are about to ${words.phrase} ${req.stack}.`}
+          title={`${nameOn(req.stack, there)} is protected${req.step && req.of ? ` (${req.step} of ${req.of})` : ''}`}
+          description={`You are about to ${words.phrase} ${nameOn(req.stack, there)}.`}
           // The dialog would focus its first control (the close button); the name box is where the user starts.
           initialFocus={() => document.getElementById('confirm-name-input')}
         >

@@ -89,11 +89,7 @@ export function detectStackLabels(stack: StackRecord, rules: LabelRule[]): strin
   return Array.from(matched).sort();
 }
 
-/** 'loose' = a container that is not part of a compose stack; Quietus does not manage it, so it is never counted as a stack needing attention. */
-export type StackStatus = 'ok' | 'issue' | 'down' | 'loose';
-
-/** 0.2.2: down because Quietus itself stopped it for the backup of an update that runs now. */
-export const stoppedForBackup = (s: StackRecord, c: { name: string; state: string }) => c.state !== 'running' && Boolean(s.activity?.stopped?.includes(c.name));
+export { getStackStatus, issueContainers, type StackStatus, stoppedForBackup } from '@shared/stack-status';
 
 /** 0.2.2: what the operations that hold a stack are called on screen; one not listed is a short lifecycle action. */
 const OPERATIONS: Record<string, string> = {
@@ -114,27 +110,6 @@ export function activityLine(s: StackRecord): string {
   const what = update ? `Updating ${update.serviceName} to ${update.tag}` : (OPERATIONS[a.op] ?? `Working on it (${a.op.replace(/-/g, ' ')})`);
   return `${what}${a.step ? `: ${a.step}` : ''}. Started ${formatRelative(a.startedAt)}.`;
 }
-
-/** The containers of a stack that are not running cleanly: not stopped by the owner, not by Quietus for a backup, not asleep, not a clean exit, not a healthy runner. */
-export const issueContainers = (s: StackRecord) =>
-  s.containers.filter(
-    (c) =>
-      !s.operatorStopped?.[c.name] &&
-      !stoppedForBackup(s, c) &&
-      c.health !== 'sleeping' &&
-      !(c.state === 'exited' && c.exitCode === 0) &&
-      !(c.state === 'running' && c.health !== 'unhealthy'),
-  );
-
-export const getStackStatus = (s: StackRecord): StackStatus => {
-  // R05: a held stack is never "ok", even with every container cleanly stopped. The row's "on hold" badge says so for a
-  // loose container too, so it is counted as an issue and not as loose (p17 carry a).
-  if (s.hold) return 'issue';
-  if (s.composeFile === null) return 'loose';
-  // R11: a container the owner stopped is not an issue; every container stopped by the owner is down.
-  if (s.containers.length === 0 || s.containers.every((c) => s.operatorStopped?.[c.name])) return 'down';
-  return issueContainers(s).length === 0 ? 'ok' : 'issue';
-};
 
 /** X02: auto-all lets major versions install unasked, so on a stack that keeps data it asks first. True to go ahead. */
 export async function confirmTier(stack: StackRecord, tier: UpdateTier): Promise<boolean> {

@@ -189,3 +189,26 @@ describe('alerts of a helper', () => {
     assert.equal(h.db.getSettings().discordWebhookUrl, '');
   });
 });
+
+describe("a stack's own commands", () => {
+  it('a failing one says how it ended and what it said, never the command: not in the answer, a hold or the work log', async (t) => {
+    const h = helper(t);
+    for (const [cmd, says] of [
+      ['echo cannot reach db >&2; : MARKER; exit 7', /backup command ended with exit code 7\. cannot reach db/],
+      ['MARKER-tool --x', /exit code 127\. sh: .*not found/],
+      ['echo MARKER; if MARKER then', /exit code 2\. sh: .*[Ss]yntax error/],
+      ["echo 'MARKER", /exit code 2\. sh: /],
+      ['cat < /nowhere/MARKER', /exit code \d\. sh: /],
+      ['set -v; exit 3 # MARKER', /exit code 3/],
+      ['echo --password=MARKER >&2; exit 1', /exit code 1/],
+    ] as const) {
+      h.db.updateStack('app', { backupDriver: 'custom', customBackupCmd: cmd });
+      const res = await h.link('everyday', 'POST', '/api/stacks/app/backup');
+      const { error } = (await res.json()) as { error: string };
+      assert.equal(res.status, 400);
+      assert.match(error, says, cmd);
+      assert.ok(!error.includes('MARKER'), `${cmd}: ${error}`);
+    }
+    for (const url of ['/api/stacks', '/api/overview']) assert.ok(!(await (await h.link('watch', 'GET', url)).text()).includes('MARKER'), url);
+  });
+});

@@ -2,7 +2,15 @@
 
 One Quietus can work on more than one machine. The **main** one has the screen. Every other machine runs a **helper**: the same image, without a screen or a login. A helper has its own database, backups and schedule, and keeps following its apps' policies when the main one is off.
 
-> There is no screen for this yet, only the API below. Agents, backups on the main one and updates of the helpers follow in later versions. Until then agent jobs wait in a helper's queue.
+> Adding, changing and removing a machine has no screen yet, only the API below. Agents, backups on the main one and updates of the helpers follow in later versions. Until then agent jobs wait in a helper's queue.
+
+## On the screen
+
+With a second machine, the page opens on **All machines**: a card for each, and one list of all apps with their machine, state and waiting update. The picker in the menu opens the pages of one machine. They are the pages you know, and everything you press there happens on that machine.
+
+A machine that is off keeps its last known list, with its age. That list is text only: nothing on it can be pressed.
+
+With one machine the screens are as before.
 
 ## Add a machine
 

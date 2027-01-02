@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { ALERT_CHANNELS, type AlertChannelId, configuredChannels } from '@shared/alert-channels';
-import type { QuietusSettings } from '@shared/types';
+import { ALERT_CHANNELS, type AlertChannelId, configuredChannels, isSet } from '@shared/alert-channels';
+import type { ShownSettings } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { InfoTip } from '@/components/info-tip';
 import { Input, Switch } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { SavedTick, type useSaved } from '@/lib/saved';
 import { formatRelative } from '@/lib/utils';
 
@@ -35,7 +35,8 @@ const BOXES = [
   { id: 'heartbeat' as const, url: 'heartbeatUrl' as const, status: 'heartbeatStatus' as const, token: undefined },
 ];
 
-export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSettings; onSave: Saver['save']; saved: Saver['state'] }) {
+export function AlertSettings({ settings, onSave, saved }: { settings: ShownSettings; onSave: Saver['save']; saved: Saver['state'] }) {
+  const api = useApi();
   const [testing, setTesting] = useState<Target | null>(null);
   const [note, setNote] = useState<{ target: Target; ok: boolean; text: string } | null>(null);
 
@@ -53,6 +54,8 @@ export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSe
     }
   }
 
+  /** Another machine keeps its secret addresses to itself; typing a new one replaces it. */
+  const hidden = (key: string) => (settings.hiddenSettings?.includes(key) ? 'Set. Not shown here.' : undefined);
   const on = configuredChannels(settings).length;
   return (
     <Card>
@@ -80,7 +83,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSe
                       {status.ok ? `Connected · ${formatRelative(status.at)}` : `Failed: ${status.message}`}
                     </Badge>
                   ) : (
-                    <Badge variant="outline">{settings[box.url].trim() ? 'Not tested yet' : 'Off'}</Badge>
+                    <Badge variant="outline">{isSet(settings, box.url) ? 'Not tested yet' : 'Off'}</Badge>
                   )}
                 </div>
                 <div className="flex gap-2">
@@ -88,7 +91,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSe
                     aria-label={text.aria}
                     type={text.secret ? 'password' : 'text'}
                     defaultValue={settings[box.url]}
-                    placeholder={text.placeholder}
+                    placeholder={hidden(box.url) ?? text.placeholder}
                     onBlur={(e) => void onSave({ [box.url]: e.target.value.trim() })}
                   />
                   <SavedTick state={saved} field={box.url} />
@@ -103,7 +106,7 @@ export function AlertSettings({ settings, onSave, saved }: { settings: QuietusSe
                       type="password"
                       autoComplete="off"
                       defaultValue={settings[token]}
-                      placeholder={text.token}
+                      placeholder={hidden(token) ?? text.token}
                       onBlur={(e) => void onSave({ [token]: e.target.value.trim() })}
                     />
                     <SavedTick state={saved} field={token} />

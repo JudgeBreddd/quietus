@@ -13,7 +13,7 @@ import { door, type DoorLimits } from '../src/server/link/door.js';
 import { type HelperDeps, joinKey, LinkHelper } from '../src/server/link/helper.js';
 import { identity } from '../src/server/link/identity.js';
 import { KEY_HOURS, MachineStore } from '../src/server/link/machines.js';
-import { LinkMain } from '../src/server/link/main.js';
+import { LinkMain, TIMES } from '../src/server/link/main.js';
 import { type Hello, newSecret, readKey, readLine, STATE_PATH, writeKey, writeLine } from '../src/server/link/wire.js';
 import type { MachinesResponse } from '../src/shared/api.js';
 import type { MachineLevel } from '../src/shared/machine-levels.js';
@@ -351,7 +351,8 @@ describe('levels and machines over the link', () => {
     assert.equal(await m.stateOf(id), 'off');
   });
 
-  it('a read that gets no answer ends with a 504; an action waits, a stream that began goes on, and the main one works', async (t) => {
+  it('a read that gets no answer ends with a 504; an action waits, a stream that began goes on, and the main one works', { timeout: 10_000 }, async (t) => {
+    assert.equal(TIMES.answer, 30_000);
     const m = await mainOne(t, { times: { answer: 500, ping: 5_000, dead: 15_000 } });
     const { id, key } = await m.add('slow');
     helperOn(t, key, {
@@ -396,6 +397,7 @@ describe('levels and machines over the link', () => {
 
   it('a helper answers nothing but /api/', async (t) => {
     const m = await mainOne(t);
+    m.link.changed = () => undefined; // the main one's own first look at a new machine
     const { id, key } = await m.add('narrow');
     const reached: string[] = [];
     helperOn(t, key, { fetch: (r) => (reached.push(new URL(r.url).pathname), Response.json({})) });
@@ -407,6 +409,7 @@ describe('levels and machines over the link', () => {
 
   it('one machine is never reached through the address of another, whatever is in it', async (t) => {
     const m = await mainOne(t);
+    m.link.changed = () => undefined; // the main one's own first look at a new machine
     const [a, b] = [await m.add('a'), await m.add('b')];
     const reached: string[] = [];
     for (const [who, k] of [['a', a.key], ['b', b.key]] as const)

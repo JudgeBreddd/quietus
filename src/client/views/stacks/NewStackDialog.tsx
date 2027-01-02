@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { CodeEditor } from '@/components/ui/code-editor-lazy';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input, Textarea } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction, promptText } from '@/lib/confirm';
 import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { askForeignVolumes } from './shared';
@@ -22,6 +22,7 @@ export function NewStackDialog(props: {
   suggestedPort: { port: number; usedCount: number } | null;
   findNextFreePort: () => Promise<void>;
 }) {
+  const api = useApi();
   const { open: newStackOpen, onOpenChange: setNewStackOpen, busy, setBusy, onRefresh, setStatusMsg, usedHostPorts, suggestedPort, findNextFreePort } = props;
   const [templates, setTemplates] = useState<ComposeTemplate[]>([]);
   const [newName, setNewName] = useState('');

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, BookOpen, Bot, Eye, EyeOff, Layers, ListTodo, LogOut, Palette, Settings } from 'lucide-react';
+import type { MachineView } from '@shared/machine-levels';
 import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, StackRecord, ThemeId, UpdateTier, WorkLogEntry } from '@shared/types';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { ConfirmNameDialog } from '@/components/confirm-name-dialog';
@@ -7,10 +8,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { TooltipProvider } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
-import { api, setSessionEndedHandler } from '@/lib/api';
+import { api, apiFor, apiRoot, setSessionEndedHandler } from '@/lib/api';
+import { MachineContext } from '@/lib/machine';
 import { forgetPush, turnOff, usePush } from '@/lib/push';
 import { useRoute, type View } from '@/lib/route';
 import { AgentsView } from '@/views/AgentsView';
+import { AllMachines, MachineAway, MachineBanner, MachinePicker } from '@/views/MachinesView';
 import { DocsView } from '@/views/DocsView';
 import { OverviewView } from '@/views/OverviewView';
 import { QueueView } from '@/views/QueueView';
@@ -19,17 +22,18 @@ import { StacksView } from '@/views/StacksView';
 import quietusMark from './quietus-mark.png';
 
 type NavTab = View;
+const themeOrder: ThemeId[] = ['sisyphus', 'obsidian', 'duskwood', 'midnight', 'forest', 'daylight'];
 
 function QuietusMark() {
   return <img src={quietusMark} alt="" aria-hidden="true" className="h-9 w-9 shrink-0 rounded-[22%]" />;
 }
 
 /** X04: the one "could not load" box (the first question, and the first load of the data): what happened, that nothing changed, and Retry. */
-function LoadError({ message, onRetry, className = '' }: { message: string; onRetry: () => void; className?: string }) {
+function LoadError({ message, onRetry, className = '', action = 'Retry' }: { message: string; onRetry: () => void; className?: string; action?: string }) {
   return (
     <div role="alert" data-testid="load-error" className={`space-y-3 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm ${className}`}>
       <p>{message}</p>
-      <Button size="sm" onClick={onRetry}>Retry</Button>
+      <Button size="sm" onClick={onRetry}>{action}</Button>
     </div>
   );
 }
@@ -45,6 +49,21 @@ export function App() {
   const { route, go } = useRoute();
   const tab = route.view;
   const setTab = (view: NavTab) => go({ view });
+  // 0.4.0: the machine this screen is about, null for this Quietus itself. Its calls come from one object (apiFor), so
+  // an answer that is late can only ever belong to the machine it was asked of.
+  const at = route.machine;
+  const here = apiFor(at);
+  const nowAt = useRef(at);
+  nowAt.current = at;
+  const [machines, setMachines] = useState<MachineView[]>([]);
+  const machine = machines.find((m) => m.id === at) ?? null;
+  /** The machine the data below is of; undefined before the first. */
+  const [dataOf, setDataOf] = useState<string | null | undefined>(undefined);
+  /** Counts what the server said changed: the list of all machines asks again, and a live connection is made anew. */
+  const [news, setNews] = useState({ any: 0, machines: 0 });
+  /** With other machines, the first page is the list of them all, unless the address asked for a place. */
+  const landing = useRef(['', '#', '#/'].includes(window.location.hash));
+  const [theme, setTheme] = useState<ThemeId>('sisyphus');
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
   const [unassigned, setUnassigned] = useState<StackRecord[]>([]);
   const [stacks, setStacks] = useState<StackRecord[]>([]);
@@ -85,6 +104,7 @@ export function App() {
   }, [uiScale]);
 
   const applyTheme = useCallback((theme: ThemeId) => {
+    setTheme(theme);
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.toggle('dark', theme !== 'daylight');
     // The phone's status bar takes the page's own colour, so a light theme gets a light bar.
@@ -97,8 +117,10 @@ export function App() {
   const refreshGen = useRef(0);
   const newestRefresh = useRef<Promise<void>>(Promise.resolve());
   const loadAll = useCallback(async () => {
+    if (nowAt.current !== at) return; // work that began on another machine ended: this screen is not about it
     const mine = ++refreshGen.current;
-    const [ov, st, qu, se] = await Promise.all([api.overview(), api.stacks(), api.queue(), api.settings()]);
+    const [ov, st, qu, se] = await Promise.all([here.overview(), here.stacks(), here.queue(), here.settings()]);
+    if (nowAt.current !== at) return;
     // Overtaken: done only when the newer one is, or a save would go on with the old stacks still on screen.
     if (mine !== refreshGen.current) return newestRefresh.current;
     setMetrics(ov.metrics);
@@ -108,19 +130,31 @@ export function App() {
     setQueue(qu.queue);
     setWorkLogs(qu.workLogs);
     setSettings(se.settings);
-    applyTheme(se.settings.theme);
-  }, [applyTheme]);
+    setDataOf(at);
+    if (at === null) applyTheme(se.settings.theme);
+  }, [applyTheme, at, here]);
   const refreshAll = useCallback(() => (newestRefresh.current = loadAll()), [loadAll]);
+
+  const loadMachines = useCallback(async () => {
+    const { machines: list } = await api.machines();
+    setMachines(list);
+    return list;
+  }, []);
 
   const loadFirst = useCallback(async () => {
     setLoad('loading');
     try {
+      // On another machine's page its settings are that machine's; the look of this page is not.
+      if (at !== null) void api.settings().then((r) => applyTheme(r.settings.theme)).catch(() => undefined);
+      const list = await loadMachines();
+      if (landing.current && list.length) go({ view: 'machines' }, { replace: true });
+      landing.current = false;
       await refreshAll();
-      setLoad('ready');
+      if (nowAt.current === at) setLoad('ready');
     } catch {
-      setLoad('error');
+      if (nowAt.current === at) setLoad('error');
     }
-  }, [refreshAll]);
+  }, [applyTheme, at, go, loadMachines, refreshAll]);
 
   /** X04: signed out (a 401, or the logout button): nothing of the old session stays on screen, and the next sign-in loads afresh. */
   const clearSession = useCallback(() => {
@@ -133,7 +167,10 @@ export function App() {
     setQueue([]);
     setWorkLogs([]);
     setSettings(null);
-    go({ view: 'overview' }, { replace: true });
+    setDataOf(undefined);
+    setMachines([]);
+    landing.current = true;
+    go({ machine: null, view: 'overview' }, { replace: true });
     setLoad('loading');
   }, [go]);
 
@@ -141,12 +178,14 @@ export function App() {
     setMeFailed(false);
     api
       .me()
-      .then((res) => {
-        setAuth({ loading: false, ...res });
-        if (res.authenticated) void loadFirst();
-      })
+      .then((res) => setAuth({ loading: false, ...res }))
       .catch(() => setMeFailed(true));
-  }, [loadFirst, meTry]);
+  }, [meTry]);
+
+  // Signed in, and again for each machine that is chosen.
+  useEffect(() => {
+    if (auth.authenticated) void loadFirst();
+  }, [auth.authenticated, loadFirst]);
 
   // X04: any call that comes back 401 means the session ended: back to the login page, with the reason.
   useEffect(() => {
@@ -158,15 +197,38 @@ export function App() {
     return () => setSessionEndedHandler(null);
   }, [clearSession]);
 
+  // What changed, live. This Quietus's own line also says which machines come and go, so it stays open on another one's page.
   useEffect(() => {
     if (!auth.authenticated) return;
-    const es = new EventSource('/api/events', { withCredentials: true });
-    const handler = () => void refreshAll().catch(() => undefined); // a 401 is handled in one place (lib/api.ts); other failures show on the next action
-    es.addEventListener('state', handler);
-    es.addEventListener('queue', handler);
-    es.addEventListener('worklog', handler);
-    return () => es.close();
-  }, [auth.authenticated, refreshAll]);
+    const line = (machineId: string | null) => {
+      const es = new EventSource(`${apiRoot(machineId)}/events`, { withCredentials: true });
+      const handler = () => {
+        setNews((n) => ({ ...n, any: n.any + 1 }));
+        if (machineId === at) void refreshAll().catch(() => undefined); // a 401 is handled in one place (lib/api.ts); other failures show on the next action
+      };
+      for (const e of ['state', 'queue', 'worklog']) es.addEventListener(e, handler);
+      return es;
+    };
+    const own = line(null);
+    own.addEventListener('machines', () => {
+      setNews((n) => ({ any: n.any + 1, machines: n.machines + 1 }));
+      void loadMachines().catch(() => undefined);
+    });
+    const there = at === null ? null : line(at);
+    return () => {
+      own.close();
+      there?.close();
+    };
+    // A browser gives up on a live line that is refused, as one to a machine that is off is: both are made anew when machines change.
+  }, [auth.authenticated, refreshAll, loadMachines, at, at === null ? 0 : news.machines]);
+
+  // The machine on screen came back: its page is loaded, or brought up to date.
+  const state = machine?.state;
+  useEffect(() => {
+    if (state !== 'connected') return;
+    if (load === 'error') void loadFirst();
+    else if (load === 'ready') void refreshAll().catch(() => undefined);
+  }, [state]);
 
   async function handleAuthSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -179,20 +241,28 @@ export function App() {
     try {
       const res = auth.setupRequired ? await api.setup(username.trim(), password) : await api.login(username.trim(), password);
       setAuth({ loading: false, setupRequired: false, authenticated: true, username: res.username });
-      await loadFirst();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
     }
   }
 
   async function handleSaveSettings(patch: Partial<QuietusSettings>) {
-    const res = await api.updateSettings(patch);
+    const res = await here.updateSettings(patch);
+    if (nowAt.current !== at) return;
     setSettings(res.settings);
+    if (at === null) applyTheme(res.settings.theme);
+  }
+
+  /** The look of this page is a setting of this Quietus, whichever machine is on screen. */
+  async function nextTheme() {
+    const next = themeOrder[(themeOrder.indexOf(theme) + 1) % themeOrder.length] ?? 'sisyphus';
+    const res = await api.updateSettings({ theme: next });
+    if (nowAt.current === null) setSettings(res.settings);
     applyTheme(res.settings.theme);
   }
 
   async function handleAssignTier(stackName: string, tier: UpdateTier) {
-    await api.updateStack(stackName, { tier });
+    await here.updateStack(stackName, { tier });
     await refreshAll();
   }
 
@@ -285,11 +355,15 @@ export function App() {
     { id: 'docs', label: 'Docs', icon: BookOpen },
   ];
 
-  const themeOrder: ThemeId[] = ['sisyphus', 'obsidian', 'duskwood', 'midnight', 'forest', 'daylight'];
+  // The list of all machines has no app pages of its own, and agents run on this Quietus only.
+  const shownNav = tab === 'machines' ? nav.filter((n) => ['agents', 'settings', 'docs'].includes(n.id)) : at ? nav.filter((n) => n.id !== 'agents') : nav;
+  const gone = at !== null && load !== 'loading' && !machine;
+  // A machine that left the list takes its pages along: without it useApi() is this Quietus, and a press would land here.
+  const ready = load === 'ready' && dataOf === at && !gone;
 
   return (
     <TooltipProvider>
-      <ConfirmNameDialog />
+      <ConfirmNameDialog machines={machines} />
       <ConfirmDialog />
       <div className="flex min-h-screen flex-col lg:flex-row">
         {/* X06: below lg the sidebar is a top bar: logo and actions on one row, the nav under them (short names; on a phone, under the icon). */}
@@ -302,8 +376,9 @@ export function App() {
                 <div className="hidden text-[0.75rem] text-muted-foreground lg:block">Silence is the baseline.</div>
               </div>
             </div>
+            {machines.length > 0 && <MachinePicker machines={machines} route={route} go={go} />}
             <nav aria-label="Main" className="order-3 flex w-full flex-wrap justify-between gap-1 lg:block lg:space-y-1">
-              {nav.map((item) => {
+              {shownNav.map((item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
                 return (
@@ -331,14 +406,12 @@ export function App() {
               size="sm"
               variant="ghost"
               onClick={() => {
-                if (!settings) return;
-                const next = themeOrder[(themeOrder.indexOf(settings.theme) + 1) % themeOrder.length] ?? 'sisyphus';
-                void handleSaveSettings({ theme: next });
+                if (dataOf !== undefined) void nextTheme();
               }}
               title="Switch DUWOP theme"
             >
               <Palette className="h-3.5 w-3.5" />
-              <span className="capitalize">{settings?.theme ?? 'sisyphus'}</span>
+              <span className="capitalize">{theme}</span>
             </Button>
             <div className="flex items-center gap-0.5">
               <Button
@@ -371,8 +444,11 @@ export function App() {
         </aside>
 
         <main className="flex-1 overflow-auto p-5 lg:p-8">
-          <div className="mx-auto max-w-[1600px]">
-            {load === 'loading' && (
+          <MachineContext.Provider value={machine}>
+          {/* A new machine is a new page: nothing typed, opened or under way on one is carried to another. */}
+          <div key={at ?? 'here'} className="mx-auto max-w-[1600px]">
+            {machine && <MachineBanner machine={machine} />}
+            {(load === 'loading' || (load === 'ready' && !ready && !gone)) && (
               <div role="status" data-testid="loading-skeleton" className="space-y-4">
                 <span className="sr-only">Loading…</span>
                 <div className="h-8 w-48 animate-pulse rounded bg-foreground/15" />
@@ -384,10 +460,12 @@ export function App() {
                 <div className="h-64 animate-pulse rounded-lg bg-foreground/15" />
               </div>
             )}
-            {load === 'error' && (
+            {gone && <LoadError className="max-w-md" message="This machine is not in the list any more. It may have been removed, or the link is wrong." onRetry={() => go({ machine: null, view: 'machines' })} action="All machines" />}
+            {load === 'error' && machine && machine.state !== 'connected' && <MachineAway machine={machine} news={news.any} />}
+            {load === 'error' && !gone && (!machine || machine.state === 'connected') && (
               <LoadError className="max-w-md" message="Could not load. Quietus did not answer, or answered with an error. Nothing was changed." onRetry={() => void loadFirst()} />
             )}
-            {load === 'ready' && tab === 'overview' && metrics && (
+            {ready && tab === 'overview' && metrics && (
               <OverviewView
                 metrics={metrics}
                 stacks={stacks}
@@ -402,12 +480,14 @@ export function App() {
                 onSaveSettings={handleSaveSettings}
               />
             )}
-            {load === 'ready' && tab === 'stacks' && <StacksView stacks={stacks} queue={queue} labelRules={settings?.labelRules ?? []} onRefresh={refreshAll} />}
-            {load === 'ready' && tab === 'queue' && <QueueView queue={queue} workLogs={workLogs} onRefresh={refreshAll} />}
-            {load === 'ready' && tab === 'agents' && settings && <AgentsView settings={settings} onSave={handleSaveSettings} />}
-            {load === 'ready' && tab === 'settings' && settings && <SettingsView settings={settings} onSave={handleSaveSettings} />}
+            {ready && tab === 'stacks' && <StacksView stacks={stacks} queue={queue} labelRules={settings?.labelRules ?? []} onRefresh={refreshAll} />}
+            {ready && tab === 'queue' && <QueueView queue={queue} workLogs={workLogs} onRefresh={refreshAll} />}
+            {ready && tab === 'agents' && settings && <AgentsView settings={settings} onSave={handleSaveSettings} />}
+            {ready && tab === 'settings' && settings && <SettingsView settings={settings} onSave={handleSaveSettings} />}
+            {ready && tab === 'machines' && <AllMachines news={news.any} onOpen={(to) => go(to)} />}
             {tab === 'docs' && <DocsView />}
           </div>
+          </MachineContext.Provider>
         </main>
       </div>
     </TooltipProvider>

@@ -3,7 +3,7 @@ import type { PendingUpdate } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input, Textarea } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { localDay } from '@/lib/skips';
 
 /** Six months from now: long enough to be left alone, short enough that a skip cannot go stale for years. */
@@ -24,6 +24,7 @@ export function SkipDialog(props: {
   setStatusMsg: (msg: string | null) => void;
   onRefresh: () => Promise<void>;
 }) {
+  const api = useApi();
   const { stackName, pending, onClose, busy, setBusy, setStatusMsg, onRefresh } = props;
   const [reason, setReason] = useState('');
   const [reviewOn, setReviewOn] = useState(defaultReview);

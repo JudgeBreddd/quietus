@@ -19,6 +19,7 @@ import {
   startServer,
   WIDTHS,
 } from './harness.js';
+import './machines.js';
 
 // T08: the screens, in a real Chromium, against a real built client and a seeded server. Each test runs at 1440 and 390.
 // Critical and serious axe findings that exist today, as `where: rule impact ×elements`. The test fails on any other, on
