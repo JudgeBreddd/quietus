@@ -43,6 +43,8 @@ export interface HelperDeps {
   version: string;
   /** The app's own fetch (app.ts, made with `helper: true`). */
   fetch: (req: Request) => Response | Promise<Response>;
+  /** How often the main one is asked for a sign of life, and after how long without one the link ends; only a test sets it. */
+  ping?: [every: number, dead: number];
 }
 
 /** The helper's end: dials the main Quietus, and answers only what comes down that one connection. */
@@ -184,7 +186,7 @@ export class LinkHelper {
       this.learn(a);
       this.server.once('session', (session) => {
         this.links.set(session, { level: a.level, addresses: a.addresses });
-        watch(session);
+        watch(session, ...(this.d.ping ?? []));
       });
       this.server.emit('connection', s);
       return null;

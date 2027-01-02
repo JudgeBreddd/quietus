@@ -88,8 +88,8 @@ export function readLine(s: Duplex, max = LINE_MAX): Promise<string> {
   });
 }
 
-const PING_MS = 5_000;
-const PING_DEAD_MS = 15_000;
+export const PING_MS = 5_000;
+export const PING_DEAD_MS = 15_000;
 
 /** Ends a session whose other end stopped answering: a pulled cable says no goodbye. */
 export function watch(session: http2.Http2Session, every = PING_MS, dead = PING_DEAD_MS): void {
@@ -107,17 +107,19 @@ export function watch(session: http2.Http2Session, every = PING_MS, dead = PING_
   session.once('close', () => clearInterval(t));
 }
 
-/** One log line a minute per kind: anyone who reaches the port can cause these, and must not fill the log. */
+/** One log line a minute per kind, or `most`: anyone who reaches the port can cause these, and must not fill the log. */
 export class Seldom {
-  private readonly last = new Map<string, { at: number; more: number }>();
-  say(kind: string, text: string): void {
+  private readonly last = new Map<string, { at: number; said: number; more: number }>();
+  say(kind: string, text: string, most = 1): void {
     const now = Date.now();
-    const l = this.last.get(kind);
-    if (l && now - l.at < 60_000) {
+    let l = this.last.get(kind);
+    const before = l?.more ?? 0;
+    if (!l || now - l.at >= 60_000) this.last.set(kind, (l = { at: now, said: 0, more: 0 }));
+    else if (l.said >= most) {
       l.more += 1;
       return;
     }
-    console.warn(`[quietus] link: ${text}${l?.more ? ` (${l.more} more like this before)` : ''}`);
-    this.last.set(kind, { at: now, more: 0 });
+    l.said += 1;
+    console.warn(`[quietus] link: ${text}${l.said === 1 && before ? ` (${before} more like this before)` : ''}`);
   }
 }

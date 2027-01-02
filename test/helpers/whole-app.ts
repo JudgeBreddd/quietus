@@ -20,7 +20,7 @@ import { tmpDir } from './tmp.js';
  * One whole Quietus with a stack (`app` unless named), over a Docker that only answers a ping: any other call is recorded and throws.
  * As a main one it has its link (`link`), as a helper none.
  */
-export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHeader = '', stackName = 'app') {
+export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHeader = '', stackName = 'app', times?: ConstructorParameters<typeof LinkMain>[2]) {
   const dir = tmpDir(t, 'quietus-whole-');
   const stacksDir = path.join(dir, 'stacks');
   fs.mkdirSync(path.join(stacksDir, stackName), { recursive: true });
@@ -40,7 +40,7 @@ export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHea
   const clientDist = path.join(dir, 'client');
   fs.mkdirSync(path.join(clientDist, 'assets'), { recursive: true });
   fs.writeFileSync(path.join(clientDist, 'index.html'), 'the screen');
-  const link = new LinkMain(new MachineStore(db.sqlite), dir);
+  const link = new LinkMain(new MachineStore(db.sqlite), dir, times);
   const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency: new IdempotencyCache(), worker, monitor, clientDist, ...(as.helper ? { helper: true } : { link }) });
   return { dir, db, docker, built, events, link };
 }

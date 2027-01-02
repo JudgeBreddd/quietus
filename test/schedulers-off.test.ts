@@ -25,7 +25,9 @@ interface Rig {
   /** `docker` CLI calls of the rehearsal sweep (run) and of the sandbox sweep (exec). */
   cli: string[][];
   asked: string[];
-  start: (env: NodeJS.ProcessEnv) => Promise<void>;
+  /** Whether the queue's worker was started. */
+  agents: () => boolean;
+  start: (env: NodeJS.ProcessEnv, helper?: boolean) => Promise<void>;
 }
 
 function rig(t: TestContext, docker: FakeDocker): Rig {
@@ -35,7 +37,7 @@ function rig(t: TestContext, docker: FakeDocker): Rig {
   const dataBefore = process.env.QUIETUS_DATA_DIR;
   process.env.QUIETUS_DATA_DIR = path.join(dir, 'data'); // the sweeps read this Quietus's instance id from it
   const db = new QuietusDB(path.join(dir, 'q.db'));
-  const r: Rig = { docker, intervals: [], timeouts: [], cli: [], asked: [], start: async () => undefined };
+  const r: Rig = { docker, intervals: [], timeouts: [], cli: [], asked: [], agents: () => false, start: async () => undefined };
   const backups = new BackupManager(db, docker, path.join(dir, 'backups'));
   const updater = new StackUpdater(db, docker, backups, stacksDir);
   const worker = new WorkQueueWorker(db, docker, updater, new EventHub(), 'http://quietus-api:8088', 'http://x', {
@@ -46,6 +48,8 @@ function rig(t: TestContext, docker: FakeDocker): Rig {
     selfRef: 'self',
   });
   const monitor = new HealthMonitor(db, docker, updater, () => undefined, stacksDir);
+  const started = t.mock.method(worker, 'start');
+  r.agents = () => started.mock.callCount() > 0;
 
   const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
   const handles: NodeJS.Timeout[] = [];
@@ -69,9 +73,10 @@ function rig(t: TestContext, docker: FakeDocker): Rig {
   const job = (name: string) => async () => {
     r.asked.push(name);
   };
-  r.start = async (env) =>
+  r.start = async (env, helper = false) =>
     startBackground(
       {
+        helper,
         stacksDir,
         db,
         docker,
@@ -193,6 +198,7 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'dump-files.ts': 1,
       'link/door.ts': 1,
       'link/helper.ts': 3,
+      'link/main.ts': 1, // the time limit of one read asked of another machine
       'moves/source.ts': 1, // a wait inside one job: until a copy's Postgres answers
       'notify.ts': 1,
       'push.ts': 1,
@@ -203,6 +209,18 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'shadow.ts': 1,
       'updater.ts': 3, // 0.2.2: the third waits for a one-time job inside one update
     });
+  });
+
+  it('agents run on a main Quietus and not on a helper; the rest runs on both', async (t) => {
+    for (const helper of [false, true]) {
+      const r = rig(t, new FakeDocker({ listContainers: async () => [], removeRestoreHelpers: async () => 0, subscribeEvents: () => () => undefined }));
+      t.mock.method(console, 'log', () => undefined);
+      t.mock.method(console, 'warn', () => undefined);
+      await r.start({}, helper);
+      await settle();
+      assert.equal(r.agents(), !helper);
+      assert.ok(r.intervals.length > 2);
+    }
   });
 
   it('the flag is read before any other boot work: a typo stops the start first', () => {

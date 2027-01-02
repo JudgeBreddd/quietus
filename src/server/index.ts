@@ -125,7 +125,7 @@ if (join) {
 } else if (link) {
   // Without it the other machines show as off; this one's own work goes on.
   if (link.store.list().length) await link.open().catch((e: unknown) => console.error(`[quietus] link: no other machine can connect: ${e instanceof Error ? e.message : String(e)}`));
-  const { server, joining } = door(createAdaptorServer({ fetch: app.fetch }) as net.Server, link.take);
-  link.joining = joining;
+  const server = createAdaptorServer({ fetch: app.fetch }) as net.Server;
+  link.joining = door(server, link.take).joining;
   server.listen(cfg.port, cfg.host, () => listening(server.address() as net.AddressInfo));
 }

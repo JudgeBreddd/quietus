@@ -1,4 +1,4 @@
-import net from 'node:net';
+import type net from 'node:net';
 
 /** Connections that have not shown who they are: each has a time limit, and past the most allowed the oldest goes. */
 export class Strangers {
@@ -54,13 +54,17 @@ export const DOOR_LIMITS: DoorLimits = { silent: [256, 60_000], joining: [32, 10
 /**
  * One port for the screen and the link: a TLS connection starts with byte 0x16, a browser's request with a letter.
  * While `link` gives null (no machine was ever added) every connection goes to the screen untouched.
+ * The screen's http server listens itself and only its own `connection` listener is moved behind the door: Node starts
+ * the check behind its time limits for a request (`headersTimeout`, `requestTimeout`) when that server listens.
  */
-export function door(screen: net.Server, link: () => ((sock: net.Socket) => void) | null, limits: DoorLimits = DOOR_LIMITS): { server: net.Server; joining: Strangers; silent: Strangers } {
+export function door(screen: net.Server, link: () => ((sock: net.Socket) => void) | null, limits: DoorLimits = DOOR_LIMITS): { joining: Strangers; silent: Strangers } {
   const silent = new Strangers(...limits.silent);
   const joining = new Strangers(...limits.joining);
-  // The two options are what Node's http server sets on its own sockets.
-  const server = net.createServer({ allowHalfOpen: true, noDelay: true }, (sock) => {
-    if (!link()) return void screen.emit('connection', sock);
+  const own = screen.listeners('connection');
+  const toScreen = (sock: net.Socket): void => own.forEach((f) => void f.call(screen, sock));
+  screen.removeAllListeners('connection');
+  screen.on('connection', (sock: net.Socket) => {
+    if (!link()) return toScreen(sock);
     silent.hold(sock);
     sock.on('error', () => undefined);
     // It left without a word: with half-open sockets nobody else would close this one.
@@ -76,9 +80,9 @@ export function door(screen: net.Server, link: () => ((sock: net.Socket) => void
         sock.allowHalfOpen = false;
         joining.hold(sock);
         take(sock);
-      } else screen.emit('connection', sock);
+      } else toScreen(sock);
       process.nextTick(() => sock.resume());
     });
   });
-  return { server, joining, silent };
+  return { joining, silent };
 }

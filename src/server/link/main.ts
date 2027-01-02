@@ -8,7 +8,7 @@ import type { MachineLevel, MachineView } from '../../shared/machine-levels.js';
 import type { Strangers } from './door.js';
 import { type Identity, identity } from './identity.js';
 import type { MachineRow, MachineStore } from './machines.js';
-import { helloShape, type LinkState, readLine, type Refusal, Seldom, SESSION_WINDOW, STATE_PATH, STREAM_WINDOW, watch, writeKey, writeLine } from './wire.js';
+import { helloShape, type LinkState, PING_DEAD_MS, PING_MS, readLine, type Refusal, Seldom, SESSION_WINDOW, STATE_PATH, STREAM_WINDOW, watch, writeKey, writeLine } from './wire.js';
 
 /** The only headers that go down the link: no cookie, no login, no address of the person asking. */
 const ASK_HEADERS = ['content-type', 'x-confirm-name', 'idempotency-key'];
@@ -17,6 +17,10 @@ const ANSWER_HEADERS = ['retry-after', 'cache-control'];
 /** What a helper sends is data, never a page: anything else is offered as a file. */
 const ANSWER_TYPES = ['application/json', 'text/plain', 'text/event-stream'];
 const ACK_MS = 3_000;
+/** How long a read may wait for the first word of its answer, and when a link that stopped answering is given up. */
+const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS };
+/** Lines a minute about one machine coming and going. */
+const COMINGS = 6;
 
 /** The main Quietus's end of the link: who is connected, and requests to them. */
 export class LinkMain {
@@ -24,12 +28,15 @@ export class LinkMain {
   private readonly seldom = new Seldom();
   private context: { id: Identity; server: tls.Server } | null = null;
   private opening: Promise<Identity> | null = null;
+  /** When a machine joined while its link was still up, in the last minute. */
+  private readonly pushed = new Map<string, number[]>();
   /** Set by index.ts: who is at the door and not let in yet. */
   joining: Pick<Strangers, 'release'> | null = null;
 
   constructor(
     readonly store: MachineStore,
     private readonly dataDir: string,
+    private readonly times = TIMES,
   ) {}
 
   /** Takes a TLS connection from the door; null while no machine was ever added. */
@@ -89,6 +96,7 @@ export class LinkMain {
     const session = http2.connect('https://helper', { createConnection: () => s, settings: { enablePush: false, initialWindowSize: STREAM_WINDOW } });
     session.on('error', () => undefined);
     session.once('connect', () => session.setLocalWindowSize(SESSION_WINDOW));
+    if (this.live.has(id)) this.pushedOff(id, name);
     this.live.get(id)?.destroy();
     this.live.set(id, session);
     session.once('close', () => {
@@ -96,11 +104,19 @@ export class LinkMain {
       if (this.live.get(id) !== session) return;
       this.live.delete(id);
       this.store.seen(id);
-      console.log(`[quietus] link: ${name} is off`);
+      this.seldom.say(id, `${name} is off`, COMINGS);
     });
-    watch(session);
-    console.log(`[quietus] link: ${name} is connected, version ${row.version || 'unknown'}`);
+    watch(session, this.times.ping, this.times.dead);
+    this.seldom.say(id, `${name} is connected, version ${row.version || 'unknown'}`, COMINGS);
     if (JSON.stringify(this.stateOf(row)) !== told) void this.tell(id);
+  }
+
+  /** One machine joins again only after its link ended. Again and again before that, and two of them share one key. */
+  private pushedOff(id: string, name: string): void {
+    const now = Date.now();
+    const times = [...(this.pushed.get(id) ?? []).filter((at) => now - at < 60_000), now].slice(-3);
+    this.pushed.set(id, times);
+    if (times.length === 3) this.seldom.say(`twice ${id}`, `two machines use the key of ${name} and keep ending each other's connection. Add the second one as a machine of its own and put its new key in QUIETUS_JOIN there`);
   }
 
   private stateOf(row: MachineRow): LinkState {
@@ -163,10 +179,16 @@ export class LinkMain {
     if (!session) return Response.json({ error: 'machine-off', message: `${row.name} is not connected.`, lastSeenAt: row.lastSeenAt }, { status: 503 });
     const headers = Object.fromEntries(ASK_HEADERS.flatMap((h) => (req.headers.has(h) ? [[h, req.headers.get(h) ?? '']] : [])));
     let res: Response;
+    // Only a read: an action may take long, and what came of it must be known. A stream that began has no limit.
+    const late = new AbortController();
+    const timer = req.method === 'GET' ? setTimeout(() => late.abort(), this.times.answer) : undefined;
     try {
-      res = await this.send(session, req.method, path, headers, req.body, req.signal);
+      res = await this.send(session, req.method, path, headers, req.body, AbortSignal.any([req.signal, late.signal]));
     } catch {
+      if (late.signal.aborted) return Response.json({ error: 'machine-slow', message: `${row.name} is connected but did not answer in time.` }, { status: 504 });
       return Response.json({ error: 'link-failed', message: `The link to ${row.name} broke before it answered. What you asked may still have been done there.` }, { status: 502 });
+    } finally {
+      clearTimeout(timer);
     }
     // A 401 would sign the owner out of this Quietus, and a redirect would lead the browser away.
     if (res.status !== 401 && !(res.status >= 300 && res.status < 400 && res.status !== 304)) return res;

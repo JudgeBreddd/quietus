@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http2 from 'node:http2';
 import net from 'node:net';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -13,7 +14,7 @@ import { type HelperDeps, joinKey, LinkHelper } from '../src/server/link/helper.
 import { identity } from '../src/server/link/identity.js';
 import { KEY_HOURS, MachineStore } from '../src/server/link/machines.js';
 import { LinkMain } from '../src/server/link/main.js';
-import { type Hello, newSecret, readKey, writeKey } from '../src/server/link/wire.js';
+import { type Hello, newSecret, readKey, readLine, STATE_PATH, writeKey, writeLine } from '../src/server/link/wire.js';
 import type { MachinesResponse } from '../src/shared/api.js';
 import type { MachineLevel } from '../src/shared/machine-levels.js';
 import { tmpDir } from './helpers/tmp.js';
@@ -37,21 +38,21 @@ function logged(t: TestContext): string[] {
 }
 
 /** A main Quietus on a real port, with its owner signed in. */
-async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; limits?: DoorLimits } = {}) {
-  const whole = wholeApp(t, {});
+async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; limits?: DoorLimits; http?: { headersTimeout: number; requestTimeout: number; connectionsCheckingInterval: number }; times?: { answer: number; ping: number; dead: number } } = {}) {
+  const whole = wholeApp(t, {}, '', 'app', opts.times);
   opts.before?.(whole.dir);
   whole.db.createAdminUserIfEmpty('owner', 'x');
   const cookie = `quietus_session=${whole.db.createSession('owner')}`;
   let link = whole.link;
-  const screen = createAdaptorServer({ fetch: whole.built.app.fetch }) as net.Server;
-  let open = door(screen, () => link.take(), opts.limits);
+  const screen = createAdaptorServer({ fetch: whole.built.app.fetch, ...(opts.http ? { serverOptions: opts.http } : {}) }) as net.Server;
+  const open = door(screen, () => link.take(), opts.limits);
   link.joining = open.joining;
-  const listen = (port: number) => new Promise<void>((r) => open.server.listen(port, '127.0.0.1', () => r()));
+  const listen = (port: number) => new Promise<void>((r) => screen.listen(port, '127.0.0.1', () => r()));
   await listen(0);
-  const { port } = open.server.address() as net.AddressInfo;
+  const { port } = screen.address() as net.AddressInfo;
   t.after(() => {
     link.close();
-    open.server.close();
+    screen.close();
   });
   const ask = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}, signal?: AbortSignal) =>
     fetch(`http://127.0.0.1:${port}${url}`, { method, redirect: 'manual', headers: { Cookie: cookie, Connection: 'close', 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });
@@ -72,11 +73,10 @@ async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; l
     stateOf: async (id: string) => link.list().find((m) => m.id === id)?.state,
     /** The process goes away and another one starts on the same data and port. */
     restart: async () => {
-      open.server.close();
+      screen.close();
       link.close();
       link = new LinkMain(new MachineStore(whole.db.sqlite), whole.dir);
       await link.open();
-      open = door(screen, () => link.take());
       link.joining = open.joining;
       await listen(port);
     },
@@ -84,12 +84,12 @@ async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; l
 }
 
 /** A helper with a real app, or with `fetch` as its app. */
-function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string } = {}) {
+function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string; ping?: [number, number] } = {}) {
   const whole = o.fetch ? null : wholeApp(t, { helper: true }, '', o.stack);
   const dataDir = o.dataDir ?? whole?.dir ?? tmpDir(t, 'quietus-helper-');
   const parsed = joinKey({ QUIETUS_JOIN: key }, dataDir);
   assert.ok(parsed);
-  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)) });
+  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), ...(o.ping ? { ping: o.ping } : {}) });
   t.after(() => helper.close());
   void helper.dial();
   return { helper, dataDir, db: whole?.db };
@@ -108,8 +108,24 @@ function raw(port: number, text: string | Buffer, alpn = ['h2']): Promise<string
     s.on('data', (b: Buffer) => (got += b.toString('utf8')));
     s.on('error', () => undefined);
     s.once('close', () => resolve(got));
+    void wait(15_000, undefined, { ref: false }).then(() => resolve(`${got} STILL OPEN`));
   });
 }
+
+/** A helper that is let in and then does with the link what the test says. */
+async function oddHelper(t: TestContext, port: number, key: string, then: (s: tls.TLSSocket) => void): Promise<tls.TLSSocket> {
+  const s = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ALPNProtocols: ['h2'] });
+  t.after(() => void s.destroy());
+  s.on('error', () => undefined);
+  await new Promise<void>((r) => s.once('secureConnect', () => r()));
+  await writeLine(s, hello(key));
+  assert.match(await readLine(s), /^\{"ok":true/);
+  then(s);
+  return s;
+}
+
+/** True when `s` closed within `ms`. */
+const closes = (s: net.Socket, ms: number): Promise<boolean> => (s.destroyed ? Promise.resolve(true) : Promise.race([new Promise<boolean>((r) => s.once('close', () => r(true))), wait(ms).then(() => false)]));
 
 describe('the key', () => {
   it('joins one machine; the lasting key works after a restart of either side, a day later, with the old key still there', async (t) => {
@@ -203,6 +219,56 @@ describe('the key', () => {
   });
 });
 
+describe('between the yes and the link', () => {
+  it('a new key ends the link that is up, and the old key does not bring it back', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('renewed');
+    const s = await oddHelper(t, m.port, key, (sock) => sock.resume());
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    assert.equal((await m.ask('POST', `/api/machines/${id}/key`)).status, 200);
+    assert.ok(await closes(s, 1_000));
+    assert.notEqual(await m.stateOf(id), 'connected');
+    assert.match(await raw(m.port, `${JSON.stringify(hello(key))}\n`), /"ok":false/);
+  });
+
+  for (const what of ['remove', 'renew'] as const)
+    it(`a machine that was ${what === 'remove' ? 'removed' : 'given a new key'} in that moment is not let in`, async (t) => {
+      const m = await mainOne(t);
+      const { id, key } = await m.add('brief');
+      const { store } = m.link;
+      const join = store.join.bind(store);
+      let asked = 0;
+      t.mock.method(store, 'join', (h: Hello) => {
+        const row = join(h);
+        // After the first answer, while the yes is being written.
+        if (asked++ === 0) queueMicrotask(() => void store[what](id));
+        return row;
+      });
+      const s = await oddHelper(t, m.port, key, (sock) => sock.resume());
+      assert.ok(await closes(s, 2_000));
+      assert.equal(asked, 2);
+      assert.notEqual(await m.stateOf(id), 'connected');
+    });
+});
+
+describe('two machines with one key', () => {
+  it('are said to be so, once, and do not fill the log', async (t) => {
+    const log = logged(t);
+    const m = await mainOne(t);
+    const { id, key } = await m.add('twin');
+    const first = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const copy = tmpDir(t, 'quietus-copied-');
+    fs.cpSync(path.join(first.dataDir, 'link'), path.join(copy, 'link'), { recursive: true });
+    helperOn(t, key, { dataDir: copy, fetch: () => Response.json({}) });
+    const said = () => log.filter((l) => l.includes('two machines use the key of twin'));
+    await until('it is said', () => said().length > 0, 15_000);
+    await wait(4_000);
+    assert.equal(said().length, 1);
+    assert.ok(log.filter((l) => /twin is (connected|off)/.test(l)).length <= 6);
+  });
+});
+
 describe('the certificate', () => {
   it('a helper tells an impostor nothing', async (t) => {
     const log = logged(t);
@@ -271,6 +337,74 @@ describe('levels and machines over the link', () => {
     assert.equal((await m.ask('GET', `/api/m/${id}/stacks`)).status, 200);
   });
 
+  it('a helper that does not take its new level is cut off before the change is answered', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('deaf');
+    const s = await oddHelper(t, m.port, key, (sock) => {
+      const server = http2.createServer((req, res) => void res.writeHead(req.url === STATE_PATH ? 400 : 200).end());
+      server.on('sessionError', () => undefined);
+      server.emit('connection', sock);
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    assert.equal((await m.ask('PATCH', `/api/machines/${id}`, { level: 'watch' })).status, 200);
+    assert.ok(await closes(s, 1_000));
+    assert.equal(await m.stateOf(id), 'off');
+  });
+
+  it('a read that gets no answer ends with a 504; an action waits, a stream that began goes on, and the main one works', async (t) => {
+    const m = await mainOne(t, { times: { answer: 500, ping: 5_000, dead: 15_000 } });
+    const { id, key } = await m.add('slow');
+    helperOn(t, key, {
+      fetch: async (r) => {
+        const p = new URL(r.url).pathname;
+        if (p === '/api/never') return new Promise<Response>(() => undefined);
+        if (p === '/api/stream') return new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode('one ')), void wait(1_200).then(() => (c.enqueue(new TextEncoder().encode('two')), c.close()))) }), { headers: { 'Content-Type': 'text/plain' } });
+        await wait(1_200);
+        return Response.json({ done: true });
+      },
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const [never, action, stream, own] = await Promise.all([m.ask('GET', `/api/m/${id}/never`), m.ask('POST', `/api/m/${id}/act`, {}), m.ask('GET', `/api/m/${id}/stream`).then((r) => r.text()), m.ask('GET', '/api/health')]);
+    assert.equal(never.status, 504);
+    assert.deepEqual(await never.json(), { error: 'machine-slow', message: 'slow is connected but did not answer in time.' });
+    assert.deepEqual(await action.json(), { done: true });
+    assert.equal(stream, 'one two');
+    assert.equal(own.status, 200);
+  });
+
+  it('a link whose other end stopped answering is given up, by either end', async (t) => {
+    const m = await mainOne(t, { times: { answer: 30_000, ping: 50, dead: 300 } });
+    const { id, key } = await m.add('unplugged');
+    const s = await oddHelper(t, m.port, key, (sock) => sock.resume());
+    assert.ok(await closes(s, 3_000), 'the main one ends it');
+    assert.equal(await m.stateOf(id), 'off');
+
+    const silent = await identity(tmpDir(t, 'quietus-silent-'));
+    let ended = false;
+    const main = tls.createServer({ key: silent.key, cert: silent.cert, ALPNProtocols: ['h2'] }, (sock) => {
+      sock.on('error', () => undefined).once('close', () => (ended = true));
+      void readLine(sock).then(async () => {
+        await writeLine(sock, { ok: true, level: 'watch', addresses: [] });
+        sock.resume();
+      });
+    });
+    await new Promise<void>((r) => main.listen(0, '127.0.0.1', () => r()));
+    t.after(() => main.close());
+    helperOn(t, writeKey({ ...readKey(key)!, a: [`127.0.0.1:${(main.address() as net.AddressInfo).port}`], f: silent.fingerprint }), { fetch: () => Response.json({}), ping: [50, 300] });
+    await until('the helper ends it', () => ended, 4_000);
+  });
+
+  it('a helper answers nothing but /api/', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('narrow');
+    const reached: string[] = [];
+    helperOn(t, key, { fetch: (r) => (reached.push(new URL(r.url).pathname), Response.json({})) });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    for (const p of ['/', '/assets/x.js', '/apix', '/__link/other']) assert.equal((await m.link.pass(id, new Request('http://main/'), p)).status, 404, p);
+    assert.equal((await m.link.pass(id, new Request('http://main/'), '/api/x')).status, 200);
+    assert.deepEqual(reached, ['/api/x']);
+  });
+
   it('one machine is never reached through the address of another, whatever is in it', async (t) => {
     const m = await mainOne(t);
     const [a, b] = [await m.add('a'), await m.add('b')];
@@ -320,6 +454,7 @@ describe('levels and machines over the link', () => {
     assert.equal(res.headers.get('content-type'), 'application/octet-stream');
     for (const h of ['set-cookie', 'access-control-allow-origin', 'clear-site-data']) assert.equal(res.headers.get(h), null);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     assert.deepEqual(Object.keys(asked).filter((k) => !k.startsWith(':') && k !== 'host').sort(), ['content-type', 'x-confirm-name']);
     for (const p of ['redirect', 'signout']) assert.equal((await m.ask('GET', `/api/m/${id}/${p}`)).status, 502, p);
   });
@@ -436,7 +571,7 @@ describe('the shared port', () => {
   const closedAfter = (s: net.Socket) => {
     const t0 = Date.now();
     s.on('error', () => undefined).resume();
-    return new Promise<number>((r) => s.once('close', () => r(Date.now() - t0)));
+    return Promise.race([new Promise<number>((r) => s.once('close', () => r(Date.now() - t0))), wait(15_000, 15_000, { ref: false })]);
   };
 
   it('silent connections are few and short, and the screen stays quick beside them', async (t) => {
@@ -470,6 +605,28 @@ describe('the shared port', () => {
     await wait(600);
     assert.equal(await m.stateOf(id), 'connected', 'the limit for strangers does not reach one that joined');
   });
+
+  it('a first line over 4 KB is not read to its end', async (t) => {
+    const m = await mainOne(t);
+    const { key } = await m.add('long');
+    const t0 = Date.now();
+    const answers = await Promise.all([raw(m.port, 'x'.repeat(5_000)), raw(m.port, `${JSON.stringify(hello(key))}${' '.repeat(5_000)}\n`)]);
+    assert.deepEqual(answers, ['', '']);
+    assert.ok(Date.now() - t0 < 3_000, 'at once, not at the time limit');
+  });
+
+  for (const machines of [false, true])
+    it(`half a request is closed by the time limits of Node's http server, ${machines ? 'with a machine' : 'with no machine ever added'}`, async (t) => {
+      const m = await mainOne(t, { http: { headersTimeout: 500, requestTimeout: 1_000, connectionsCheckingInterval: 100 } });
+      if (machines) await m.add('any');
+      const half = (text: string) =>
+        net.connect(m.port, '127.0.0.1', function (this: net.Socket) {
+          this.write(text);
+        });
+      const ms = await Promise.all([closedAfter(half('GET / HTTP/1.1\r\nHost: x\r\n')), closedAfter(half('POST /api/auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n{'))]);
+      assert.ok(ms.every((x) => x < 2_000), ms.join());
+      assert.equal((await m.ask('GET', '/api/health')).status, 200);
+    });
 
   it('with no machine ever added, every connection goes to the screen as in 0.3.1', async (t) => {
     const m = await mainOne(t, { limits });
