@@ -18,7 +18,7 @@ const ANSWER_HEADERS = ['retry-after', 'cache-control'];
 const ANSWER_TYPES = ['application/json', 'text/plain', 'text/event-stream'];
 const ACK_MS = 3_000;
 /** How long a read may wait for the first word of its answer, and when a link that stopped answering is given up. */
-const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS };
+export const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS };
 /** Lines a minute about one machine coming and going. */
 const COMINGS = 6;
 
