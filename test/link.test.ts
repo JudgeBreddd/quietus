@@ -1,0 +1,490 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { describe, it, type TestContext } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import tls from 'node:tls';
+import { createAdaptorServer } from '@hono/node-server';
+import { door, type DoorLimits } from '../src/server/link/door.js';
+import { type HelperDeps, joinKey, LinkHelper } from '../src/server/link/helper.js';
+import { identity } from '../src/server/link/identity.js';
+import { KEY_HOURS, MachineStore } from '../src/server/link/machines.js';
+import { LinkMain } from '../src/server/link/main.js';
+import { type Hello, newSecret, readKey, writeKey } from '../src/server/link/wire.js';
+import type { MachinesResponse } from '../src/shared/api.js';
+import type { MachineLevel } from '../src/shared/machine-levels.js';
+import { tmpDir } from './helpers/tmp.js';
+import { wholeApp } from './helpers/whole-app.js';
+
+const HOUR = 3600_000;
+
+async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 8_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ok())) {
+    if (Date.now() > end) assert.fail(`never happened: ${what}`);
+    await wait(20);
+  }
+}
+
+/** Everything this process writes to its log while the test runs. */
+function logged(t: TestContext): string[] {
+  const lines: string[] = [];
+  for (const m of ['log', 'warn', 'error', 'info'] as const) t.mock.method(console, m, (...a: unknown[]) => void lines.push(a.map(String).join(' ')));
+  return lines;
+}
+
+/** A main Quietus on a real port, with its owner signed in. */
+async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; limits?: DoorLimits } = {}) {
+  const whole = wholeApp(t, {});
+  opts.before?.(whole.dir);
+  whole.db.createAdminUserIfEmpty('owner', 'x');
+  const cookie = `quietus_session=${whole.db.createSession('owner')}`;
+  let link = whole.link;
+  const screen = createAdaptorServer({ fetch: whole.built.app.fetch }) as net.Server;
+  let open = door(screen, () => link.take(), opts.limits);
+  link.joining = open.joining;
+  const listen = (port: number) => new Promise<void>((r) => open.server.listen(port, '127.0.0.1', () => r()));
+  await listen(0);
+  const { port } = open.server.address() as net.AddressInfo;
+  t.after(() => {
+    link.close();
+    open.server.close();
+  });
+  const ask = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}, signal?: AbortSignal) =>
+    fetch(`http://127.0.0.1:${port}${url}`, { method, redirect: 'manual', headers: { Cookie: cookie, Connection: 'close', 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) });
+  assert.equal((await ask('PUT', '/api/machines/addresses', { addresses: [`127.0.0.1:${port}`] })).status, 200);
+  const list = async () => (await (await ask('GET', '/api/machines')).json()) as MachinesResponse;
+  return {
+    ...whole,
+    port,
+    ask,
+    list,
+    door: () => open,
+    add: async (name: string, level: MachineLevel = 'everything') => {
+      const res = await ask('POST', '/api/machines', { name, level });
+      assert.equal(res.status, 201);
+      return (await res.json()) as { id: string; key: string };
+    },
+    // Of the link that runs now: after a restart the app above still holds the one from before.
+    stateOf: async (id: string) => link.list().find((m) => m.id === id)?.state,
+    /** The process goes away and another one starts on the same data and port. */
+    restart: async () => {
+      open.server.close();
+      link.close();
+      link = new LinkMain(new MachineStore(whole.db.sqlite), whole.dir);
+      await link.open();
+      open = door(screen, () => link.take());
+      link.joining = open.joining;
+      await listen(port);
+    },
+  };
+}
+
+/** A helper with a real app, or with `fetch` as its app. */
+function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string } = {}) {
+  const whole = o.fetch ? null : wholeApp(t, { helper: true }, '', o.stack);
+  const dataDir = o.dataDir ?? whole?.dir ?? tmpDir(t, 'quietus-helper-');
+  const parsed = joinKey({ QUIETUS_JOIN: key }, dataDir);
+  assert.ok(parsed);
+  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)) });
+  t.after(() => helper.close());
+  void helper.dial();
+  return { helper, dataDir, db: whole?.db };
+}
+
+const hello = (key: string, lasting = newSecret()): Hello => {
+  const k = readKey(key)!;
+  return { machine: k.m, once: k.s, lasting, version: '0.4.0' };
+};
+
+/** Connects as a helper would and sends `text`; gives back what came. */
+function raw(port: number, text: string | Buffer, alpn = ['h2']): Promise<string> {
+  return new Promise((resolve) => {
+    let got = '';
+    const s = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ALPNProtocols: alpn }, () => s.write(text));
+    s.on('data', (b: Buffer) => (got += b.toString('utf8')));
+    s.on('error', () => undefined);
+    s.once('close', () => resolve(got));
+  });
+}
+
+describe('the key', () => {
+  it('joins one machine; the lasting key works after a restart of either side, a day later, with the old key still there', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('attic');
+    assert.equal(await m.stateOf(id), 'waiting');
+    const first = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    assert.equal((await m.ask('GET', `/api/m/${id}/api`)).status, 403, 'an address the helper does not know');
+    const { stacks } = (await (await m.ask('GET', `/api/m/${id}/stacks`)).json()) as { stacks: Array<{ name: string }> };
+    assert.deepEqual(stacks.map((s) => s.name), ['app']);
+
+    first.helper.close();
+    await until('it is off', async () => (await m.stateOf(id)) === 'off');
+    m.db.sqlite.prepare('UPDATE machines SET once_until = 1').run();
+    helperOn(t, key, { dataDir: first.dataDir });
+    await until('it is back', async () => (await m.stateOf(id)) === 'connected');
+    await m.restart();
+    await until('it finds the restarted main one', async () => (await m.stateOf(id)) === 'connected');
+  });
+
+  it('of two machines that use one key at the same moment, one joins and the other is told why', async (t) => {
+    const log = logged(t);
+    const m = await mainOne(t);
+    const { id, key } = await m.add('twins');
+    const seen: string[] = [];
+    for (const who of ['a', 'b'])
+      helperOn(t, key, {
+        fetch: () => {
+          seen.push(who);
+          return Response.json({ who });
+        },
+      });
+    await until('one is refused', () => log.some((l) => /already used by another machine, or this machine lost its data folder.*make a new key/.test(l)));
+    await until('the other joined', async () => (await m.stateOf(id)) === 'connected');
+    for (let i = 0; i < 3; i++) assert.equal((await m.ask('GET', `/api/m/${id}/stacks`)).status, 200);
+    assert.equal(new Set(seen).size, 1);
+  });
+
+  it('ends after 24 hours by the clock of the main one, and can be joined again when only the answer got lost', (t) => {
+    const { link } = wholeApp(t, {});
+    const now = Date.now();
+    const made = (name: string) => {
+      const { id, once } = link.store.add(name, 'watch', now);
+      return { machine: id, once, lasting: newSecret(), version: '1' };
+    };
+    const late = made('late');
+    assert.equal(link.store.join(late, now + KEY_HOURS * HOUR), 'expired');
+    assert.equal(KEY_HOURS, 24);
+    const ok = made('ok');
+    assert.equal(typeof link.store.join(ok, now + 24 * HOUR - 1), 'object');
+    assert.equal(typeof link.store.join(ok, now + 9000 * HOUR), 'object', 'the same pair again');
+    assert.equal(link.store.join({ ...ok, lasting: newSecret() }, now), 'used');
+    assert.equal(link.store.join({ ...ok, lasting: newSecret(), once: newSecret() }, now), 'unknown');
+    assert.equal(link.store.join({ ...made('wrong'), once: newSecret() }, now), 'unknown');
+    assert.equal(link.store.join({ ...ok, machine: 'f'.repeat(32) }, now), 'unknown');
+  });
+
+  it('a helper that lost its data cannot come back with the used key; a new key lets it in and ends the old one', async (t) => {
+    const log = logged(t);
+    const m = await mainOne(t);
+    const { id, key } = await m.add('lost');
+    const before = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    before.helper.close();
+    await until('it is off', async () => (await m.stateOf(id)) === 'off');
+    const empty = helperOn(t, key);
+    await until('it is refused', () => log.some((l) => l.includes('lost its data folder')));
+    empty.helper.close();
+    const { key: next } = (await (await m.ask('POST', `/api/machines/${id}/key`)).json()) as { key: string };
+    helperOn(t, next, { dataDir: empty.dataDir });
+    await until('the new key joins', async () => (await m.stateOf(id)) === 'connected');
+    assert.match(await raw(m.port, `${JSON.stringify(hello(key))}\n`), /"ok":false/);
+  });
+
+  it('removing a machine ends its open link, a running answer and its lasting key at once', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('gone');
+    const h = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const events = (await m.ask('GET', `/api/m/${id}/events`)).body!.getReader();
+    assert.match(new TextDecoder().decode((await events.read()).value), /connected/, 'a stream comes through as it is written');
+    assert.equal((await m.ask('DELETE', `/api/machines/${id}`)).status, 200);
+    await assert.rejects(async () => {
+      while (!(await events.read()).done);
+      throw new Error('ended');
+    });
+    assert.equal((await m.ask('GET', `/api/m/${id}/stacks`)).status, 404);
+    const { lasting } = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'link', 'helper.json'), 'utf8')) as { lasting: string };
+    assert.equal(await raw(m.port, `${JSON.stringify(hello(key, lasting))}\n`), '{"ok":false,"why":"unknown"}\n');
+  });
+});
+
+describe('the certificate', () => {
+  it('a helper tells an impostor nothing', async (t) => {
+    const log = logged(t);
+    const other = await identity(tmpDir(t, 'quietus-impostor-'));
+    let heard = 0;
+    let met = false;
+    const impostor = tls.createServer({ key: other.key, cert: other.cert, ALPNProtocols: ['h2'] }, (s) => {
+      s.on('data', (b: Buffer) => (heard += b.length)).on('error', () => undefined);
+    });
+    impostor.on('connection', () => (met = true));
+    await new Promise<void>((r) => impostor.listen(0, '127.0.0.1', () => r()));
+    t.after(() => impostor.close());
+    const m = await mainOne(t);
+    const { id, key } = await m.add('careful');
+    const k = readKey(key)!;
+    // The impostor's address comes first, the real one second.
+    helperOn(t, writeKey({ ...k, a: [`127.0.0.1:${(impostor.address() as net.AddressInfo).port}`, ...k.a] }));
+    await until('it joins the real one', async () => (await m.stateOf(id)) === 'connected');
+    assert.ok(met);
+    assert.equal(heard, 0);
+    assert.ok(!log.some((l) => l.includes(k.s)));
+  });
+
+  it('one whose last day has passed still works: only its fingerprint counts', async (t) => {
+    const m = await mainOne(t, {
+      before: (dir) => {
+        const home = path.join(dir, 'link', 'identity');
+        fs.mkdirSync(home, { recursive: true });
+        const at = (f: string) => path.join(home, f);
+        fs.writeFileSync(at('ca.cnf'), `[ca]\ndefault_ca = d\n[d]\nnew_certs_dir = ${home}\ndatabase = ${at('index')}\nserial = ${at('serial')}\ndefault_md = sha256\npolicy = p\n[p]\ncommonName = supplied\n`);
+        fs.writeFileSync(at('index'), '');
+        fs.writeFileSync(at('serial'), '01');
+        execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=quietus', '-keyout', at('key.pem'), '-out', at('csr')], { stdio: 'ignore' });
+        execFileSync('openssl', ['ca', '-batch', '-selfsign', '-notext', '-config', at('ca.cnf'), '-keyfile', at('key.pem'), '-in', at('csr'), '-out', at('cert.pem'), '-startdate', '20200101000000Z', '-enddate', '20210101000000Z'], { stdio: 'ignore' });
+      },
+    });
+    const { id, key } = await m.add('late');
+    const { cert } = await identity(m.dir);
+    assert.ok(Date.parse(new crypto.X509Certificate(cert).validTo) < Date.now());
+    helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+  });
+
+  it('is made once, for 100 years, and only its owner can read its key', async (t) => {
+    const dir = tmpDir(t, 'quietus-identity-');
+    const [a, b] = [await identity(dir), await identity(dir)];
+    assert.equal(a.fingerprint, b.fingerprint);
+    assert.ok(Date.parse(new crypto.X509Certificate(a.cert).validTo) > Date.now() + 99 * 365 * 24 * HOUR);
+    assert.equal(fs.statSync(path.join(dir, 'link', 'identity', 'key.pem')).mode & 0o077, 0);
+  });
+});
+
+describe('levels and machines over the link', () => {
+  it('a lower level holds from the moment the change is answered', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('levelled');
+    const h = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const pin = (ref: string) => m.ask('POST', `/api/m/${id}/images/pin`, { ref, pinned: true });
+    assert.equal((await pin('a:1')).status, 200);
+    assert.equal((await m.ask('PATCH', `/api/machines/${id}`, { level: 'watch' })).status, 200);
+    const no = await pin('b:1');
+    assert.equal(no.status, 403);
+    assert.match(await no.text(), /Only watch.*Everyday work/);
+    assert.deepEqual(h.db?.getSettings().pinnedImages, ['a:1']);
+    assert.equal((await m.ask('GET', `/api/m/${id}/stacks`)).status, 200);
+  });
+
+  it('one machine is never reached through the address of another, whatever is in it', async (t) => {
+    const m = await mainOne(t);
+    const [a, b] = [await m.add('a'), await m.add('b')];
+    const reached: string[] = [];
+    for (const [who, k] of [['a', a.key], ['b', b.key]] as const)
+      helperOn(t, k, {
+        fetch: (r) => {
+          reached.push(`${who} ${new URL(r.url).pathname}`);
+          return Response.json({ who });
+        },
+      });
+    await until('both join', async () => (await m.stateOf(a.id)) === 'connected' && (await m.stateOf(b.id)) === 'connected');
+    // fetch tidies an address before it sends it, so these go out as they are.
+    const send = (p: string) =>
+      new Promise<number>((resolve) => {
+        const s = net.connect(m.port, '127.0.0.1', () => s.write(`GET ${p} HTTP/1.1\r\nHost: x\r\nCookie: quietus_session=${m.db.createSession('owner')}\r\nConnection: close\r\n\r\n`));
+        let text = '';
+        s.on('data', (d: Buffer) => (text += d.toString('utf8')));
+        s.once('close', () => resolve(Number(text.split(' ')[1])));
+      });
+    for (const p of [`/api/m/${a.id}/../${b.id}/stacks`, `/api/m/${a.id}/%2e%2e/${b.id}/stacks`, `/api/m/${a.id}/..%2f${b.id}/stacks`, '/api/m/a/stacks', `/api/m/${'0'.repeat(32)}/stacks`, '/api/m/../../etc/passwd', `/api/m/${a.id.toUpperCase()}/stacks`]) {
+      const before = reached.length;
+      const status = await send(p);
+      const who = reached.slice(before);
+      assert.ok(who.every((w) => w.startsWith(p.startsWith(`/api/m/${a.id}/../`) || p.includes('%2e%2e') ? 'b ' : 'a ')), `${p} reached ${who.join()}`);
+      // The one that climbs out of /api altogether gets the screen's page, as any unknown address does.
+      if (!p.startsWith(`/api/m/${a.id}`)) assert.ok(status === 404 || p.includes('passwd'), p);
+    }
+    assert.ok(reached.every((r) => / \/api\//.test(r)), 'nothing but /api/ goes down the link');
+  });
+
+  it('only the three headers go down, and a helper answers with data, never a page, a cookie, a redirect or a sign-out', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('hostile');
+    let asked: Record<string, string> = {};
+    helperOn(t, key, {
+      fetch: (r) => {
+        asked = Object.fromEntries(r.headers);
+        const p = new URL(r.url).pathname;
+        if (p === '/api/redirect') return new Response(null, { status: 302, headers: { Location: 'https://example.invalid' } });
+        if (p === '/api/signout') return new Response('{}', { status: 401 });
+        return new Response('<script>1</script>', { headers: { 'Content-Type': 'text/html', 'Set-Cookie': 'quietus_session=x', 'Access-Control-Allow-Origin': '*', 'Clear-Site-Data': '"*"' } });
+      },
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const res = await m.ask('GET', `/api/m/${id}/page`, undefined, { Authorization: 'Bearer secret', 'X-Confirm-Name': 'app', 'X-Forwarded-For': '203.0.113.9' });
+    assert.equal(res.headers.get('content-type'), 'application/octet-stream');
+    for (const h of ['set-cookie', 'access-control-allow-origin', 'clear-site-data']) assert.equal(res.headers.get(h), null);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Object.keys(asked).filter((k) => !k.startsWith(':') && k !== 'host').sort(), ['content-type', 'x-confirm-name']);
+    for (const p of ['redirect', 'signout']) assert.equal((await m.ask('GET', `/api/m/${id}/${p}`)).status, 502, p);
+  });
+
+  it('carries a large body whole in both directions while other requests go on, and stops at the source when the reader leaves', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('big');
+    const big = crypto.randomBytes(8 * 1024 * 1024);
+    const sha = (b: Uint8Array) => crypto.createHash('sha256').update(b).digest('hex');
+    let stopped = false;
+    helperOn(t, key, {
+      fetch: async (r) => {
+        const p = new URL(r.url).pathname;
+        if (p === '/api/up') return Response.json({ sha: sha(new Uint8Array(await r.arrayBuffer())) });
+        if (p === '/api/down') return new Response(big, { headers: { 'Content-Type': 'application/octet-stream' } });
+        if (p === '/api/endless')
+          return new Response(new ReadableStream({ pull: (c) => wait(5).then(() => c.enqueue(new Uint8Array(1000))), cancel: () => void (stopped = true) }), { headers: { 'Content-Type': 'text/plain' } });
+        return Response.json({ ok: true });
+      },
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const text = JSON.stringify({ data: big.toString('base64') });
+    const [down, up, ...small] = await Promise.all([m.ask('GET', `/api/m/${id}/down`), m.ask('POST', `/api/m/${id}/up`, JSON.parse(text)), ...Array.from({ length: 10 }, () => m.ask('GET', `/api/m/${id}/small`))]);
+    assert.equal(sha(new Uint8Array(await down.arrayBuffer())), sha(big));
+    assert.equal(((await up.json()) as { sha: string }).sha, sha(Buffer.from(text)));
+    assert.ok(small.every((r) => r.status === 200));
+    const leave = new AbortController();
+    const endless = await m.ask('GET', `/api/m/${id}/endless`, undefined, {}, leave.signal);
+    await endless.body!.getReader().read();
+    leave.abort();
+    await until('the source stopped', () => stopped);
+  });
+
+  it('a machine that is off says so, with when it was last there', async (t) => {
+    const m = await mainOne(t);
+    const { id } = await m.add('never');
+    const res = await m.ask('GET', `/api/m/${id}/stacks`);
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: 'machine-off', message: 'never is not connected.', lastSeenAt: null });
+  });
+});
+
+describe('the list of machines', () => {
+  it('refuses what it should, in words', async (t) => {
+    const m = await mainOne(t);
+    await m.add('attic');
+    for (const [method, url, body, status] of [
+      ['POST', '/api/machines', { name: ' ATTIC ' }, 409],
+      ['POST', '/api/machines', { name: '' }, 400],
+      ['POST', '/api/machines', { name: 'x', level: 'root' }, 400],
+      ['POST', '/api/machines', { name: 'x', once_hash: 'y' }, 400],
+      ['PUT', '/api/machines/addresses', { addresses: ['https://quietus.example.com'] }, 400],
+      ['PUT', '/api/machines/addresses', { addresses: [] }, 400],
+      ['PATCH', `/api/machines/${'0'.repeat(32)}`, { level: 'watch' }, 404],
+      ['POST', '/api/machines/nope/key', {}, 404],
+      ['DELETE', '/api/machines/nope', undefined, 404],
+    ] as const)
+      assert.equal((await m.ask(method, url, body)).status, status, `${method} ${url} ${JSON.stringify(body)}`);
+  });
+
+  it('a new list of addresses reaches the helper, which keeps it', async (t) => {
+    const m = await mainOne(t);
+    const { id, key } = await m.add('mover');
+    const h = helperOn(t, key);
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const addresses = ['quietus.example.invalid:9000', `127.0.0.1:${m.port}`];
+    assert.equal((await m.ask('PUT', '/api/machines/addresses', { addresses })).status, 200);
+    assert.deepEqual((JSON.parse(fs.readFileSync(path.join(h.dataDir, 'link', 'helper.json'), 'utf8')) as { addresses: string[] }).addresses, addresses);
+  });
+});
+
+it('no key, in any form, is in a log, the work log, the database or an answer after the first', async (t) => {
+  const log = logged(t);
+  const m = await mainOne(t);
+  const { id, key } = await m.add('secretive');
+  const h = helperOn(t, key);
+  await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+  const { lasting } = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'link', 'helper.json'), 'utf8')) as { lasting: string };
+  // A second machine with the same key, a broken first line with the key in it, and a key that was cut short.
+  helperOn(t, key);
+  await raw(m.port, `{"machine":"${key}\n`);
+  assert.throws(() => joinKey({ QUIETUS_JOIN: key.slice(0, -9) }, h.dataDir), (e: Error) => !e.message.includes(key.slice(0, 20)));
+  await until('the second is refused', () => log.some((l) => l.includes('already used')));
+  const rows = (db: typeof m.db) => (db.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((x) => JSON.stringify(db.sqlite.prepare(`SELECT * FROM "${x.name}"`).all())).join();
+  const everywhere = [log.join('\n'), rows(m.db), rows(h.db!), JSON.stringify(await m.list()), await (await m.ask('GET', '/api/config/export')).text()].join('\n');
+  for (const s of [key, readKey(key)!.s, lasting]) assert.ok(!everywhere.includes(s));
+  assert.ok(!JSON.stringify(await m.list()).includes('hash'));
+  assert.equal(fs.statSync(path.join(h.dataDir, 'link', 'helper.json')).mode & 0o077, 0);
+});
+
+describe('QUIETUS_JOIN', () => {
+  it('unset is a main Quietus; empty, or anything that is not a whole key, refuses to start and says why', (t) => {
+    const dir = tmpDir(t, 'quietus-env-');
+    assert.equal(joinKey({}, dir), null);
+    for (const empty of ['', '  ', '\n']) assert.throws(() => joinKey({ QUIETUS_JOIN: empty }, dir), /set but empty, so Quietus does not start/);
+    for (const bad of ['x', 'eyJ2IjoxfQ', Buffer.from('{"v":2}').toString('base64url')]) assert.throws(() => joinKey({ QUIETUS_JOIN: bad }, dir), /not a whole key/);
+  });
+
+  it("without it, a helper's data folder does not open as a new main Quietus", (t) => {
+    const dir = tmpDir(t, 'quietus-env-');
+    fs.mkdirSync(path.join(dir, 'link'));
+    fs.writeFileSync(path.join(dir, 'link', 'helper.json'), '{}');
+    assert.throws(() => joinKey({}, dir), /belongs to a helper/);
+  });
+});
+
+describe('the shared port', () => {
+  const limits: DoorLimits = { silent: [3, 400], joining: [3, 400] };
+  const quick = async (m: Awaited<ReturnType<typeof mainOne>>) => {
+    const t0 = Date.now();
+    assert.equal((await m.ask('GET', '/api/health')).status, 200);
+    return Date.now() - t0;
+  };
+  const closedAfter = (s: net.Socket) => {
+    const t0 = Date.now();
+    s.on('error', () => undefined).resume();
+    return new Promise<number>((r) => s.once('close', () => r(Date.now() - t0)));
+  };
+
+  it('silent connections are few and short, and the screen stays quick beside them', async (t) => {
+    const m = await mainOne(t, { limits });
+    await m.add('any');
+    const all = Array.from({ length: 6 }, () => net.connect(m.port, '127.0.0.1')).map(closedAfter);
+    await until('only the allowed ones are held', () => m.door().silent.size === 3);
+    assert.ok((await quick(m)) < 200);
+    assert.ok((await Promise.all(all)).every((ms) => ms < 1500));
+    await until('none is left', () => m.door().silent.size === 0);
+  });
+
+  it('a connection that starts as a helper and stops, sends rubbish or sends too much is closed', async (t) => {
+    const log = logged(t);
+    const m = await mainOne(t, { limits });
+    const { id, key } = await m.add('real');
+    const stuck = Array.from({ length: 6 }, () => net.connect(m.port, '127.0.0.1', function (this: net.Socket) {
+      this.write(Buffer.from([0x16]));
+    })).map(closedAfter);
+    await until('only the allowed ones are held', () => m.door().joining.size === 3);
+    assert.ok((await quick(m)) < 200);
+    assert.ok((await Promise.all(stuck)).every((ms) => ms < 1500));
+    const t0 = Date.now();
+    const answers = await Promise.all([raw(m.port, 'x'.repeat(100_000)), raw(m.port, '{"machine":1}\n'), raw(m.port, 'not json\n'), raw(m.port, 'never ends'), raw(m.port, 'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n')]);
+    assert.ok(Date.now() - t0 < 2000);
+    assert.ok(answers.every((a) => a === '' || a === '{"ok":false,"why":"unknown"}\n'));
+    await until('none is left', () => m.door().joining.size === 0);
+    assert.ok(log.filter((l) => l.includes('link:')).length <= 4, 'such connections must not fill the log');
+    helperOn(t, key);
+    await until('a real helper still joins', async () => (await m.stateOf(id)) === 'connected');
+    await wait(600);
+    assert.equal(await m.stateOf(id), 'connected', 'the limit for strangers does not reach one that joined');
+  });
+
+  it('with no machine ever added, every connection goes to the screen as in 0.3.1', async (t) => {
+    const m = await mainOne(t, { limits });
+    const s = net.connect(m.port, '127.0.0.1');
+    await wait(600);
+    assert.equal(m.door().silent.size, 0);
+    assert.equal(s.destroyed, false, 'no time limit of the link');
+    s.destroy();
+    const answer = await new Promise<string>((r) => {
+      let got = '';
+      const c = net.connect(m.port, '127.0.0.1', () => c.write(Buffer.from([0x16, 3, 1, 0, 5, 1, 2, 3, 4, 5])));
+      c.on('data', (b: Buffer) => (got += b.toString('utf8')));
+      c.once('close', () => r(got));
+    });
+    assert.match(answer, /^HTTP\/1\.1 400/);
+    assert.ok(!fs.existsSync(path.join(m.dir, 'link')), 'no certificate is made either');
+  });
+});

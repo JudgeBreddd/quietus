@@ -11,6 +11,8 @@ Quietus updates Docker Compose stacks with backup, health check and rollback. Re
 | `src/server/backups.ts` | Backup, verify, restore, prune |
 | `src/server/guard.ts` | Protected stacks |
 | `src/server/sandbox.ts`, `queue.ts`, `agent-api.ts` | The agent's container, its jobs, and the API it may call |
+| `src/server/levels.ts` | What a main Quietus may ask of a helper: every route needs a level |
+| `src/server/link/` | The connection between a main Quietus and its helpers |
 | `src/server/app.ts` | HTTP routes |
 | `src/client/` | The web page (React, shadcn/ui) |
 | `test/` | Unit tests; `test/browser/` drives a real browser |

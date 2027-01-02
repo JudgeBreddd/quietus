@@ -30,6 +30,8 @@ import { ComposeNotStartedError, type ComposeTarget, ForeignVolumesRefusedError,
 import type { RuntimeConfig } from './config.js';
 import { loginFolderMissing, pendingFor, QuietusDB, SECRET_SETTINGS } from './db.js';
 import { helperGate, linkLevel } from './levels.js';
+import type { LinkMain } from './link/main.js';
+import { machineRoutes, passRoutes } from './link/routes.js';
 import { ALERT_CHANNELS } from '../shared/alert-channels.js';
 import { pingHeartbeat } from './monitor.js';
 import { sendTestAlert } from './notify.js';
@@ -109,6 +111,8 @@ export interface AppDeps {
   clientDist?: string;
   /** This Quietus is a helper: no screen, and it answers only the link (levels.ts). */
   helper?: boolean;
+  /** The machines this main Quietus works with. */
+  link?: LinkMain;
 }
 
 type HostImage = Awaited<ReturnType<DockerApi['listImages']>>[number];
@@ -416,7 +420,11 @@ export function createApp(deps: AppDeps) {
     return c.json({ error: 'The typed stack name goes in the X-Confirm-Name header or the JSON body (confirmName), never the URL: URLs end up in proxy and browser logs. Nothing was done.' }, 400);
   });
 
+  // Before the work log: the machine that does it writes it down.
+  if (deps.link) uiApi.route('/', passRoutes(deps.link));
+
   uiApi.use('*', logActions(db, '/api', (c) => String(c.get('user'))));
+  if (deps.link) uiApi.route('/', machineRoutes(deps.link));
 
   /**
    * C02: the typed stack name, from the `X-Confirm-Name` header (any route, DELETE included) or the JSON body's

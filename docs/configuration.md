@@ -22,6 +22,7 @@ Most settings are in the app. These are the ones that live in the container's en
 | `QUIETUS_SCHEDULERS` | `on` | `off` stops everything Quietus does by itself |
 | `TZ` | UTC | Time zone for update windows such as `window:02-05` |
 | `RESTIC_PASSWORD` or `RESTIC_PASSWORD_FILE` | none | Password for Restic backups |
+| `QUIETUS_JOIN` | none | Makes this Quietus a helper of a main one on another machine ([many machines](machines.md)). Set but empty, Quietus does not start |
 | `DOCKER_HOST` | the socket | Address of a Docker socket proxy |
 
 ## Stopping Quietus

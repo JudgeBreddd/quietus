@@ -21,6 +21,8 @@ export interface BackgroundDeps {
   locks: OperationLockManager;
   monitor: Pick<HealthMonitor, 'start'>;
   worker: Pick<WorkQueueWorker, 'recoverAfterRestart' | 'start'>;
+  /** This Quietus works for a main one (QUIETUS_JOIN). */
+  helper?: boolean;
   backups: Pick<BackupManager, 'startScheduler'>;
   updater: Pick<StackUpdater, 'startWindowScheduler'>;
   /** The docker CLI of the rehearsal sweep. */
@@ -93,7 +95,8 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   })().catch((e: Error) => console.warn(`[quietus] rehearsal sweep: ${e.message}`));
   d.monitor.start();
   await d.worker.recoverAfterRestart();
-  d.worker.start();
+  // Agents run on the main Quietus only, so a helper's jobs wait in its queue.
+  if (!d.helper) d.worker.start();
   d.backups.startScheduler(d.changed);
   d.updater.startWindowScheduler(d.changed, d.windowTickMs);
   setTimeout(() => void d.refreshStatsCache(), 4_000);

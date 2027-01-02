@@ -1,52 +1,18 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
-import { createApp } from '../src/server/app.js';
-import { BackupManager } from '../src/server/backups.js';
-import type { RuntimeConfig } from '../src/server/config.js';
-import { QuietusDB } from '../src/server/db.js';
 import { markFromLink, ROUTE_LEVELS } from '../src/server/levels.js';
-import { IdempotencyCache, OperationLockManager } from '../src/server/locks.js';
-import { HealthMonitor } from '../src/server/monitor.js';
-import { WorkQueueWorker } from '../src/server/queue.js';
-import { EventHub } from '../src/server/sse.js';
-import { StackUpdater } from '../src/server/updater.js';
 import { MACHINE_LEVELS, type MachineLevel } from '../src/shared/machine-levels.js';
-import { FakeDocker } from './helpers/fake-docker.js';
-import { makeContainer } from './helpers/make-stack.js';
-import { tmpDir } from './helpers/tmp.js';
+import { wholeApp } from './helpers/whole-app.js';
 
-/** A whole helper over a Docker that only answers a ping: any other call is recorded and throws. */
+/** A whole helper, asked directly: `link` marks a request the way the link does. */
 function helper(t: TestContext, trustProxyHeader = '') {
-  const dir = tmpDir(t, 'quietus-levels-');
-  const stacksDir = path.join(dir, 'stacks');
-  fs.mkdirSync(path.join(stacksDir, 'app'), { recursive: true });
-  const composeFile = path.join(stacksDir, 'app', 'docker-compose.yml');
-  fs.writeFileSync(composeFile, 'services:\n  web:\n    image: busybox\n');
-  const cfg: RuntimeConfig = { port: 0, host: '127.0.0.1', dataDir: dir, stacksDir, backupsDir: path.join(dir, 'backups'), dockerSocket: path.join(dir, 'no.sock'), publicUrl: 'http://127.0.0.1:1', trustProxyHeader, dbPath: path.join(dir, 'q.db') };
-  const db = new QuietusDB(cfg.dbPath, trustProxyHeader);
-  db.upsertDiscoveredContainers([makeContainer({ name: 'app-web', stackName: 'app', serviceName: 'web', composeFile })]);
-  db.updateSettings({ operatorApiEnabled: true });
-  const docker = new FakeDocker({ ping: async () => true });
-  const backups = new BackupManager(db, docker, cfg.backupsDir);
-  const locks = new OperationLockManager();
-  const updater = new StackUpdater(db, docker, backups, stacksDir, undefined, locks);
-  const events = new EventHub();
-  const worker = new WorkQueueWorker(db, docker, updater, events, cfg.publicUrl, cfg.publicUrl);
-  const monitor = new HealthMonitor(db, docker, updater, () => undefined, stacksDir);
-  const clientDist = path.join(dir, 'client');
-  fs.mkdirSync(path.join(clientDist, 'assets'), { recursive: true });
-  fs.writeFileSync(path.join(clientDist, 'index.html'), 'the screen');
-  const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency: new IdempotencyCache(), worker, monitor, clientDist, helper: true });
+  const h = wholeApp(t, { helper: true }, trustProxyHeader);
   const request = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) =>
     new Request(`http://helper${url}`, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body == null ? {} : { body: JSON.stringify(body) }) });
   return {
-    db,
-    docker,
-    built,
-    outside: (method: string, url: string, headers: Record<string, string> = {}) => built.app.fetch(request(method, url, method === 'GET' ? undefined : {}, headers)),
-    link: (level: MachineLevel, method: string, url: string, body: unknown = method === 'GET' ? undefined : {}) => built.app.fetch(markFromLink(request(method, url, body), level)),
+    ...h,
+    outside: (method: string, url: string, headers: Record<string, string> = {}) => h.built.app.fetch(request(method, url, method === 'GET' ? undefined : {}, headers)),
+    link: (level: MachineLevel, method: string, url: string, body: unknown = method === 'GET' ? undefined : {}) => h.built.app.fetch(markFromLink(request(method, url, body), level)),
   };
 }
 

@@ -12,6 +12,8 @@ import { QuietusDB } from '../src/server/db.js';
 import { IdempotencyCache, OperationLockManager } from '../src/server/locks.js';
 import { HealthMonitor } from '../src/server/monitor.js';
 import { WorkQueueWorker } from '../src/server/queue.js';
+import { MachineStore } from '../src/server/link/machines.js';
+import { LinkMain } from '../src/server/link/main.js';
 import { EventHub } from '../src/server/sse.js';
 import { StackUpdater } from '../src/server/updater.js';
 import { FakeDocker } from './helpers/fake-docker.js';
@@ -74,7 +76,7 @@ async function setup() {
   const monitor = recorder('monitor', new HealthMonitor(db, docker, updater, () => undefined, cfg.stacksDir), calls);
   // The temp root counts as a host bind mount, as a real rehearsal dir is (the check itself: rehearsal-confinement.test.ts).
   const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /host ${root} rw - ext4 /dev/sda1 rw\n`;
-  const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, mountinfo, clientDist });
+  const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, mountinfo, clientDist, link: new LinkMain(new MachineStore(db.sqlite), dir) });
 
   const snapshot = (): string => {
     const ro = new DatabaseSync(cfg.dbPath, { readOnly: true });

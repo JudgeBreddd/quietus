@@ -172,15 +172,16 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
     }
     assert.match(index, /await startBackground\(/);
     // A repeating timer anywhere else in the server would run with the flag off: each file here is started by background.ts.
-    // stop.ts is the exception: its timer runs for the last seconds, after Docker asked Quietus to stop.
+    // Two exceptions: stop.ts runs for the last seconds, after Docker asked Quietus to stop, and link/wire.ts asks an open
+    // link whether its other end is still there.
     const files = (fs.readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).sort();
     const withInterval = files.filter((f) => /\bsetInterval\(/.test(read(f)));
-    assert.deepEqual(withInterval, ['background.ts', 'backups.ts', 'monitor.ts', 'queue.ts', 'stop.ts', 'updater.ts']);
+    assert.deepEqual(withInterval, ['background.ts', 'backups.ts', 'link/wire.ts', 'monitor.ts', 'queue.ts', 'stop.ts', 'updater.ts']);
     // A setTimeout (or setImmediate, or node:timers) that calls itself again is a timer too. Every use is counted
     // per file: a new one fails here, so it is looked at before it is added to this list. Today's uses: the three
     // delayed first runs in background.ts; a kill timer (dump-files.ts, backup-proof.ts, rehearsal/helper.ts, and docker.ts: R17's dump time limit); a socket timeout
     // (rehearsal/proxy.ts); waits inside one request or one job (backup-proof, registry, shadow, updater, rehearsal/runner, and
-    // notify's wait between the attempts of one alert, R26; push's hold and retries for one alert, U08; auth's slow-down inside one failed login, R20 round 1).
+    // notify's wait between the attempts of one alert, R26; push's hold and retries for one alert, U08; auth's slow-down inside one failed login, R20 round 1); the time limits of a connection that is not let in yet and a helper's wait before it dials again (link/door, link/helper).
     const oneShot = Object.fromEntries(
       files.map((f): [string, number] => [f, (read(f).match(/\bset(Timeout|Immediate)\(|node:timers/g) ?? []).length]).filter(([, n]) => n > 0),
     );
@@ -190,6 +191,8 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
       'backup-proof.ts': 2,
       'docker.ts': 1,
       'dump-files.ts': 1,
+      'link/door.ts': 1,
+      'link/helper.ts': 3,
       'moves/source.ts': 1, // a wait inside one job: until a copy's Postgres answers
       'notify.ts': 1,
       'push.ts': 1,

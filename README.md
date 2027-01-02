@@ -108,6 +108,7 @@ The **Stacks** list marks each waiting update: `Major`, `Installs by itself` or 
 | [Backups and restores](docs/backups.md) | What is saved, how it is checked, size limits, Restic |
 | [Moves](docs/moves.md) | Updates that change an app's data: how they are tried, undone, and what they can't do yet |
 | [Protected stacks](docs/protected-stacks.md) | What is refused, trusted writers, what is not guarded |
+| [Many machines](docs/machines.md) | One main Quietus and a helper on each other machine: adding, levels, what to do when something changes |
 | [Agents](docs/agents.md) | Turning the agent on, permission levels, the sandbox, what is redacted |
 | [Configuration](docs/configuration.md) | Every environment variable, WUD and DIUN, reverse proxies, socket proxy, image tags |
 | [Security](SECURITY.md) | What to trust it with, and how to report a problem |
