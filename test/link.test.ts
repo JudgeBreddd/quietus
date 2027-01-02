@@ -706,7 +706,9 @@ describe('removing a machine and its helper', () => {
     t.after(() => clearTimeout(again));
     const first: ReturnType<typeof helperOn> = helperOn(t, key, {
       dataDir,
-      fetch: () => {
+      fetch: (r) => {
+        // The main one also asks for the apps of a machine that joins.
+        if (r.method !== 'POST') return Response.json({});
         setTimeout(() => first.helper.close(), 100);
         again = setTimeout(() => helperOn(t, key, { dataDir, fetch: () => Response.json({}) }), 6_000);
         return Response.json(place);

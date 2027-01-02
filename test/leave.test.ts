@@ -142,7 +142,7 @@ describe('the container that takes it away', () => {
     const named = `case "$1" in container) echo "/quietus-leave-0a1b2c3d${go ? '-go' : ''}"; exit 0;; esac`;
     fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\n${named}\n${docker}\n`, { mode: 0o755 });
     const began = Date.now();
-    const res = spawnSync(process.execPath, ['--import', 'tsx', 'src/server/link/take-away.ts', ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    const res = spawnSync(process.execPath, ['--import', 'tsx', 'src/server/link/take-away.ts', ...args], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
     const calls = fs.existsSync(`${dir}/calls`) ? fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n') : [];
     return { status: res.status, ended: Date.now(), ms: Date.now() - began, calls, did: calls.filter((c) => !c.startsWith('container ')) };
   };
@@ -159,6 +159,9 @@ describe('the container that takes it away', () => {
     const r = run(t, [ID, soon(6_000)], 'exit 0', false);
     assert.deepEqual(pick(r), { status: 1, did: [] });
     assert.ok(r.calls.length > 0);
+  });
+  it('sends no stop when the rm after it may not fit any more', (t) => {
+    assert.deepEqual(pick(run(t, [ID, soon(12_000)], 'exit 0')), { status: 1, did: [] });
   });
   it('asks Docker nothing once its time is over, also when it was started late', (t) => {
     assert.deepEqual(run(t, [ID, soon(-1)], 'exit 0').calls, []);
