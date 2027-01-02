@@ -95,7 +95,7 @@ async function request<T>(machine: string | null, path: string, init?: RequestIn
     }
     // `code` names a refusal the UI can act on (e.g. 'foreign-volumes': ask, then resend confirmVolumes: volumes).
     // C04 UI review P1-1: needsApproval and recipeId say which recipe the approval screen must show (a 409 of the click).
-    throw Object.assign(new Error((body.error && CODE.test(body.error) && body.message) || body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
+    throw Object.assign(new Error((body.error && CODE.test(body.error) && body.message) || body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code ?? (body.error && CODE.test(body.error) ? body.error : undefined), volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
   }
   return res.json() as Promise<T>;
 }

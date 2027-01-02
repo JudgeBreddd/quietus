@@ -290,10 +290,16 @@ function ByHand({ place }: { place: HelperPlace | null }) {
   );
 }
 
+/** After these the helper may still go. */
+const MAY_GO = new Set(['helper-unsure', 'helper-leaving', 'helper-still-there', 'link-failed']);
+const MAYBE_GONE = 'Its helper may be gone already. If it is still there, this command removes it.';
+
 function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (held: boolean) => void }) {
   const [place, setPlace] = useState<HelperPlace | null>(null);
   const [state, setState] = useState<'ask' | 'removing' | 'forgetting' | 'removed' | 'forgotten'>('ask');
   const [error, setError] = useState<string | null>(null);
+  // A removal was asked for, and its end is not known.
+  const [unsure, setUnsure] = useState(false);
   const busy = state === 'removing' || state === 'forgetting';
   // Its link ends before the answer comes: what is under way stays on screen.
   const reach = state === 'removing' || m.state === 'connected';
@@ -312,6 +318,9 @@ function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (hel
       setState(how);
     } catch (e) {
       setError(words(e));
+      const { code, status } = e as { code?: string; status?: number };
+      // No status: this Quietus itself did not answer.
+      if (how === 'removed' && (status === undefined || MAY_GO.has(code ?? ''))) setUnsure(true);
       setState('ask');
       onHeld(false);
     }
@@ -329,7 +338,7 @@ function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (hel
         {stays}
         {state === 'forgotten' && m.joinedAt && (
           <>
-            <p className="text-sm">Its helper is still there, and goes on updating its apps. This removes it:</p>
+            <p className="text-sm">{unsure ? MAYBE_GONE : 'If its helper is still there, it goes on updating its apps. This command removes it.'}</p>
             <ByHand place={place} />
           </>
         )}
@@ -342,13 +351,13 @@ function RemoveForm({ machine: m, onHeld }: { machine: MachineView; onHeld: (hel
       {may ? (
         <p className="text-sm">Quietus removes its own container on {m.name}, and nothing else.</p>
       ) : (
-        m.joinedAt && <p className="text-sm">{reach ? `It is set to "${MACHINE_LEVEL_NAMES[m.level]}", so its helper may not be removed from here.` : `${m.name} cannot be reached now, so its helper stays there.`} This only takes it off the list, and then shows the command that removes the helper.</p>
+        m.joinedAt && !unsure && <p className="text-sm">{reach ? `It is set to "${MACHINE_LEVEL_NAMES[m.level]}", so its helper may not be removed from here.` : `${m.name} cannot be reached now, so its helper cannot be removed from here.`} This only takes it off the list, and then shows the command that removes the helper.</p>
       )}
       {state === 'removing' && <p role="status" className="text-sm">This takes up to about 20 seconds, because Quietus waits to see that its helper is really gone.</p>}
       <Failed text={error} />
-      {error && may && (
+      {(unsure || (error && may)) && !busy && (
         <>
-          <p className="text-sm">{m.name} is still in the list. To remove its helper by hand, run this there, and then take it off the list.</p>
+          <p className="text-sm">{unsure ? MAYBE_GONE : `${m.name} is still in the list. To remove its helper by hand, run this there, and then take it off the list.`}</p>
           <ByHand place={place} />
         </>
       )}

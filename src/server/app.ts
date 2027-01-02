@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '../shared/api.js';
+import { AGENT_SETTINGS } from '../shared/types.js';
 import type { ContainerRecord, FleetStatsSnapshot, ProviderEntry, HostImageInfo, HostImageStatus, OrphanVolumeInfo, PendingUpdate, StackImageInfo, StackRecord, WatcherKind } from '../shared/types.js';
 import { createAgentApiRouter } from './agent-api.js';
 import { createAgentRehearsalRouter } from './agent-rehearsal-api.js';
@@ -504,9 +505,13 @@ export function createApp(deps: AppDeps) {
     if (ended && stopped.length) void monitor.syncAndCheck().then(() => events.broadcast('state', { at: Date.now() }));
   };
 
+  /** Every way to start an agent asks here. None can run on a helper, whatever its settings say. */
+  const providers = (): ProviderEntry[] => (deps.helper ? [] : usableProviders(db.getSettings()));
+
   // 0.2.2: an agent reads up on an update for the owner. One at a time, and never beside another agent's run.
   const briefings = new Briefings({
     db,
+    providers,
     docker,
     stacksDir: cfg.stacksDir,
     apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}`,
@@ -2548,10 +2553,20 @@ export function createApp(deps: AppDeps) {
     return c.json({ ...all, settings: settingsFor(c, all.settings) });
   });
 
+  /** The document to import. `left`: a helper leaves the agent settings out, because no agent runs there. */
+  async function importBody(c: Context): Promise<{ body: Parameters<QuietusDB['importConfig']>[0]; left: string[] }> {
+    const body = (await c.req.json().catch(() => ({}))) as Parameters<QuietusDB['importConfig']>[0];
+    if (!body || typeof body !== 'object' || !('settings' in body)) return { body, left: [] };
+    const settings = withoutHidden(c, body.settings);
+    const left = deps.helper && settings && typeof settings === 'object' ? AGENT_SETTINGS.filter((k) => Reflect.has(settings, k)) : [];
+    for (const k of left) Reflect.deleteProperty(settings as object, k);
+    Object.assign(body, { settings });
+    return { body, left };
+  }
+
   // X13: a dry run of the import below. Same checks, same words, writes nothing; the import still asks the retention confirm itself.
   uiApi.post('/config/import/preview', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as Parameters<QuietusDB['importConfig']>[0];
-    if (body && typeof body === 'object' && 'settings' in body) Object.assign(body, { settings: withoutHidden(c, body.settings) });
+    const { body, left } = await importBody(c);
     try {
       parseImportDoc(body, db.getSettings(), (name) => db.getStack(name));
     } catch (err) {
@@ -2561,15 +2576,15 @@ export function createApp(deps: AppDeps) {
     const bad = await rehearsalDirRefusal(body.settings);
     if (bad) return c.json({ error: bad }, 400);
     try {
-      return c.json(db.previewImport(body));
+      const preview = db.previewImport(body);
+      return c.json({ ...preview, droppedSettings: [...left, ...preview.droppedSettings] });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });
 
   uiApi.post('/config/import', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as Parameters<QuietusDB['importConfig']>[0];
-    if (body && typeof body === 'object' && 'settings' in body) Object.assign(body, { settings: withoutHidden(c, body.settings) });
+    const { body, left } = await importBody(c);
     // R09: the whole document is checked first; a refusal names the stack and the field, and nothing is written.
     try {
       parseImportDoc(body, db.getSettings(), (name) => db.getStack(name));
@@ -2590,8 +2605,8 @@ export function createApp(deps: AppDeps) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
     events.broadcast('state', { at: Date.now() });
-    // droppedSettings: the names of settings keys this version does not know and left out (names only).
-    return c.json({ ok: true, ...kept });
+    // droppedSettings: the names of the settings that were left out (names only): the agents' on a helper, and keys this version does not know.
+    return c.json({ ok: true, ...kept, droppedSettings: [...left, ...kept.droppedSettings] });
   });
 
   uiApi.get('/events', (c) => {
@@ -2627,9 +2642,9 @@ export function createApp(deps: AppDeps) {
       },
     });
   // C05 part 2: an agent's sandbox calls Quietus by its alias on the sandbox network, as the queue worker's does.
-  agentSessions = new AgentSessions({ runner: rehearsalRunner, worker, recipes, db, apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}` });
+  agentSessions = new AgentSessions({ runner: rehearsalRunner, worker, recipes, db, providers, apiBaseUrl: `http://${SANDBOX_API_ALIAS}:${cfg.port}` });
   const moveStore = new MoveStore(db.sqlite);
-  const agentsFor = (clicked: boolean) => (clicked || db.getSettings().agentOnFailedUpdate ? usableProviders(db.getSettings()) : []);
+  const agentsFor = (clicked: boolean) => (clicked || db.getSettings().agentOnFailedUpdate ? providers() : []);
   const say = moveMessages({ updater, getStack: (n) => db.getStack(n) ?? undefined, uiUrl: cfg.publicUrl });
   moves = new MoveManager({
     checkFailed: say.checkFailed,

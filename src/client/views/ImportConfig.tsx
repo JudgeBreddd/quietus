@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ImportPreview } from '@shared/api';
+import { AGENT_SETTINGS } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { useApi } from '@/lib/machine';
@@ -8,6 +9,7 @@ import { useApi } from '@/lib/machine';
 const LABELS: Record<string, string> = {
   sablierUrl: 'Sablier address',
   rehearsalDir: 'Rehearsal folder',
+  agentOnFailedUpdate: 'Send an agent after a failed update',
   briefBigUpdates: 'Brief me before big updates',
   rehearsalMaxAgeH: 'Rehearsal counts for (hours)',
   ladderStopPatterns: 'Errors that stop a retry',
@@ -51,6 +53,8 @@ const LABELS: Record<string, string> = {
   sandboxDriver: 'Sandbox driver',
   trustProxyHeader: 'Trusted proxy header',
 };
+
+const isAgents = (key: string): boolean => AGENT_SETTINGS.some((k) => k === key);
 
 const short = (v: unknown): string => {
   const t = v === undefined ? 'not set' : typeof v === 'string' ? v : JSON.stringify(v);
@@ -100,6 +104,8 @@ export function ImportConfig() {
     }
   }
 
+  const agents = preview?.droppedSettings.filter(isAgents) ?? [];
+  const unknown = preview?.droppedSettings.filter((k) => !isAgents(k)) ?? [];
   const nothing = preview && preview.settings.length === 0 && preview.stacks.length === 0;
   return (
     <>
@@ -158,8 +164,11 @@ export function ImportConfig() {
             {preview && preview.keptProtected.length > 0 && (
               <p className="text-xs text-muted-foreground">Protected stacks keep their guarded settings, as always: {preview.keptProtected.join(', ')}.</p>
             )}
-            {preview && preview.droppedSettings.length > 0 && (
-              <p className="text-xs text-muted-foreground">Left out, this version does not know them: {preview.droppedSettings.join(', ')}.</p>
+            {agents.length > 0 && (
+              <p className="text-xs text-muted-foreground">Left out, agents do not run on this machine yet: {agents.map((k) => LABELS[k] ?? k).join(', ')}.</p>
+            )}
+            {unknown.length > 0 && (
+              <p className="text-xs text-muted-foreground">Left out, this version does not know them: {unknown.join(', ')}.</p>
             )}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>

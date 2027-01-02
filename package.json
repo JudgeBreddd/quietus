@@ -24,7 +24,7 @@
   },
   "quietus": {
     "coverageFloor": 74,
-    "testFloor": 2516,
+    "testFloor": 2521,
     "levelledTests": [
       "test/docker-level-real.test.ts",
       "test/browser/ui.test.ts"

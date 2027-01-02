@@ -453,6 +453,9 @@ export type SettingsPatch = { [K in keyof QuietusSettings]?: QuietusSettings[K] 
 /** Settings as a page has them. Another machine's secret ones come empty; `hiddenSettings` names those that are filled in (app.ts settingsFor). */
 export type ShownSettings = QuietusSettings & { hiddenSettings?: string[] };
 
+/** What an agent needs and when one starts by itself. An import into a helper leaves these out. */
+export const AGENT_SETTINGS = ['providerChain', 'agentOnFailedUpdate', 'briefBigUpdates'] as const;
+
 export interface QuietusSettings {
   theme: ThemeId;
   watcherKind: WatcherKind;

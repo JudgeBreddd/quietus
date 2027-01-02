@@ -46,7 +46,7 @@ export function ownRoutes(d: OwnDeps): Hono {
     } catch (e) {
       // It may still come: the pause stays, and ends by itself.
       if (e instanceof RemovalUnsureError)
-        return c.json({ error: 'helper-unsure', message: `The removal may have started, and could not be taken back: ${words(e)}. If it is still there in a minute and a half, it works on.` }, 409);
+        return c.json({ error: 'helper-unsure', message: `The helper may still go: ${words(e)}. If it is still there in a minute and a half, it works on, and you can try again.` }, 409);
       d.locks.pause(0);
       d.backups.pause(0);
       return c.json({ error: 'helper-stays', message: `The helper could not start its removal: ${words(e)}` }, 409);

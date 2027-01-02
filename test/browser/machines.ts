@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Browser, Page } from 'playwright-core';
+import { RemovalUnsureError } from '../../src/server/docker.js';
 import { joinKey, LinkHelper } from '../../src/server/link/helper.js';
 import { joinTo, launch, openPage, seriousA11y, type SeedApp, type Seeded, shot, sidewaysOverflow, startServer, WIDTHS } from './harness.js';
 
@@ -366,6 +367,44 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('a removal whose end is not known: the screen says so, and never that the helper stays', async () => {
+      const unsure = async (): Promise<typeof PLACE> => {
+        throw new RemovalUnsureError('Docker did not answer in time');
+      };
+      const spare = await startServer({ helper: true, apps: [{ name: 'radio', image: 'radio:1' }], docker: { ...quiet, startOwnRemoval: unsure } });
+      const joined = await joinTo(main, spare, 'cellar');
+      const { page, context, errors } = await openPage(browser, main, w);
+      const wrong = async () => assert.equal(await page.getByText(/helper stays there|helper is still there/).count(), 0);
+      try {
+        await page.goto(`${main.url}/#/machines`);
+        await page.getByRole('button', { name: 'Manage cellar' }).click();
+        await page.getByRole('button', { name: 'Remove this machine' }).click();
+        await page.getByRole('button', { name: 'Remove machine', exact: true }).click();
+        await page.getByText('The helper may still go: Docker did not answer in time.').waitFor();
+        joined.leave();
+        await page.getByText('Its helper may be gone already. If it is still there, this command removes it.').waitFor();
+        await wrong();
+        for (const theme of ['daylight', 'sisyphus']) {
+          await page.evaluate((t) => (document.documentElement.setAttribute('data-theme', t), document.documentElement.classList.toggle('dark', t !== 'daylight')), theme);
+          await page.waitForTimeout(400);
+          await shot(page, `remove-machine-unsure-${theme === 'daylight' ? 'light' : 'dark'}`, w);
+          await good(page, `unsure ${theme}`);
+        }
+        await page.getByRole('button', { name: 'Only take it off the list' }).click();
+        await page.getByText('cellar is off the list.').waitFor();
+        await page.getByText('Its helper may be gone already. If it is still there, this command removes it.').waitFor();
+        await wrong();
+        assert.equal(await page.getByTestId('command').textContent(), 'docker stop quietus && docker rm quietus');
+        await shot(page, 'remove-machine-unsure-off-the-list', w);
+        assert.deepEqual(errors, []);
+      } finally {
+        joined.leave();
+        main.link.remove(joined.id);
+        await context.close();
+        await spare.close();
+      }
+    });
+
     it('a machine that is off only leaves the list, and the screen gives the command', async () => {
       const spare = await startServer({ helper: true, apps: [{ name: 'radio', image: 'radio:1' }], docker: quiet });
       const joined = await joinTo(main, spare, 'cellar');
@@ -458,6 +497,26 @@ for (const w of WIDTHS) {
         await page.goto(`${main.url}/#/settings`);
         await page.locator('[data-check="agent-image"]').waitFor();
         await page.getByText('Brief me before big updates').waitFor();
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('an import into another machine leaves the agents out, and says so', async () => {
+      const { page, context, errors } = await openPage(browser, main, w);
+      try {
+        await page.goto(`${main.url}/#/m/${there.id}/settings`);
+        const doc = { settings: { briefBigUpdates: true, agentOnFailedUpdate: true, maxBatchSize: 7, futureKnob: 1 } };
+        await page.getByLabel('Config file to import').setInputFiles({ name: 'main.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)) });
+        await page.getByText('Left out, agents do not run on this machine yet: Send an agent after a failed update, Brief me before big updates.').waitFor();
+        await page.getByText('Left out, this version does not know them: futureKnob.').waitFor();
+        for (const theme of ['daylight', 'sisyphus']) {
+          await page.evaluate((t) => (document.documentElement.setAttribute('data-theme', t), document.documentElement.classList.toggle('dark', t !== 'daylight')), theme);
+          await page.waitForTimeout(400);
+          await shot(page, `machine-import-${theme === 'daylight' ? 'light' : 'dark'}`, w);
+          await good(page, `import ${theme}`);
+        }
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

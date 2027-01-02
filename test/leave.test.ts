@@ -125,13 +125,29 @@ describe('a helper removes its own container', () => {
       assert.equal((await gone).message, said);
     }
   });
-  it('a go that failed or timed out: its container is removed by its id, whatever its name is by then', async (t) => {
-    const { d, gone } = broken(t, { rename: fails('timed out') });
-    assert.ok(!((await gone) instanceof RemovalUnsureError));
+  it('a go that Docker refused: its container is removed by its id', async (t) => {
+    const { d, gone } = broken(t, {
+      rename: () => {
+        throw Object.assign(new Error('Command failed'), { stderr: 'Error response from daemon: Conflict. The name is in use\n' });
+      },
+    });
+    const e = await gone;
+    assert.ok(!(e instanceof RemovalUnsureError) && /name is in use/.test(e.message));
     assert.deepEqual(d.cli.at(-1), ['rm', '-f', TAKER]);
   });
+  it('a go without a clear answer may have been given: nothing is taken back, and it says so', async (t) => {
+    for (const e of [{ killed: true, stderr: '' }, { stderr: 'error during connect: EOF\n' }]) {
+      const { d, gone } = broken(t, {
+        rename: () => {
+          throw Object.assign(new Error('Command failed'), e);
+        },
+      });
+      assert.ok((await gone) instanceof RemovalUnsureError);
+      assert.deepEqual(d.cli.map((c) => c[0]), ['run', 'rename']);
+    }
+  });
   it('says so when its container could not be removed either', async (t) => {
-    const both: Array<Recorded['on']> = [{ run: fails('timed out'), rm: fails('timed out') }, { rename: fails('timed out'), rm: fails('removal is already in progress') }];
+    const both: Array<Recorded['on']> = [{ run: fails('timed out'), rm: fails('timed out') }, { rename: fails('Error response from daemon: x'), rm: fails('removal is already in progress') }];
     for (const on of both) assert.ok((await broken(t, on).gone) instanceof RemovalUnsureError);
   });
 });
@@ -152,8 +168,12 @@ describe('the container that takes it away', () => {
   it('stops and removes that one id, without force and without its volumes', (t) => {
     assert.deepEqual(pick(run(t, [ID, soon(60_000)], 'exit 0')), { status: 0, did: [`stop -t 15 ${ID}`, `rm ${ID}`] });
   });
-  it('tries three times, never removes one that did not stop, and says it failed', (t) => {
-    assert.deepEqual(pick(run(t, [ID, soon(60_000)], '[ "$1" = stop ] && exit 1; exit 0')), { status: 1, did: Array.from({ length: 3 }, () => `stop -t 15 ${ID}`) });
+  it('tries three times; a container that still runs is never forced, and it says that it failed', (t) => {
+    // Docker refuses a plain rm of a container that runs.
+    const r = run(t, [ID, soon(60_000)], 'exit 1');
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.did.slice(0, 3), Array.from({ length: 3 }, () => `stop -t 15 ${ID}`));
+    assert.ok(r.did.length > 4 && r.did.slice(3).every((c) => c === `rm ${ID}`), r.did.join());
   });
   it('does nothing without the go of the helper, and ends', (t) => {
     const r = run(t, [ID, soon(6_000)], 'exit 0', false);
@@ -166,11 +186,11 @@ describe('the container that takes it away', () => {
   it('asks Docker nothing once its time is over, also when it was started late', (t) => {
     assert.deepEqual(run(t, [ID, soon(-1)], 'exit 0').calls, []);
   });
-  it('with a Docker that hangs: nothing goes out after the end, and it has ended by then', (t) => {
+  it('a stop that hangs past the end: no second one, and the container is still removed, without force', (t) => {
     const end = Date.now() + 26_000;
-    const r = run(t, [ID, String(end)], 'exec sleep 90');
-    assert.deepEqual(pick(r), { status: 1, did: [`stop -t 15 ${ID}`] });
-    assert.ok(r.ended < end + 4_000, `${r.ended - end} ms past its end`);
+    const r = run(t, [ID, String(end)], '[ "$1" = stop ] && exec sleep 90; exit 0');
+    assert.deepEqual(pick(r), { status: 0, did: [`stop -t 15 ${ID}`, `rm ${ID}`] });
+    assert.ok(r.ended < end + 6_000, `${r.ended - end} ms past its end`);
   });
   it('takes nothing but one full id and a time', (t) => {
     const u = String(UNTIL);

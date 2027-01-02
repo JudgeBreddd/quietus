@@ -715,7 +715,8 @@ export class DockerClient {
    * 0.4.0: starts the short-lived container that stops and removes this helper's own one (link/take-away.ts), and answers once
    * that runs. It is Quietus's own image by id, never pulled, with no network, no host folder and only the Docker socket.
    * Nothing here comes from a request. It does nothing before its go (a new name), which is given once Docker said that it
-   * runs, and nothing after `until` (ms since 1970). When either step fails it is taken back; RemovalUnsureError: that failed too.
+   * runs, and stops nothing after `until` (ms since 1970). A start that failed and a go that Docker refused are taken back.
+   * RemovalUnsureError: that failed too, or the go got no clear answer. It may have been heard, so then nothing is taken back.
    */
   async startOwnRemoval(until: number, key = process.env.QUIETUS_JOIN, probe = selfProbe()): Promise<HelperPlace> {
     const { id, image, socket, outside, volumesGo, container, dataFolder } = await this.ownHelper(key, probe);
@@ -724,7 +725,7 @@ export class DockerClient {
     if (volumesGo) throw new Error('it was started with --rm, so Docker may delete the volumes of its data or backups with it');
     if (!socket) throw new Error('it reaches Docker by another way than a mounted socket');
     const name = `quietus-leave-${crypto.randomUUID().slice(0, 8)}`;
-    let taker = name;
+    let [taker, asked] = [name, false];
     try {
       const { stdout } = await this.runDocker([
         'run', '-d', '--rm', '--pull', 'never', '--label', 'quietus.helper=leave', '--label', 'quietus-helper=1', '--label', helperOwnerLabel(), '--network', 'none',
@@ -733,11 +734,13 @@ export class DockerClient {
       ], 25_000);
       if (!/^[0-9a-f]{64}$/.test(stdout.trim())) throw new Error('Docker did not say which container it started');
       taker = stdout.trim();
+      asked = true;
       await this.runDocker(['rename', taker, `${name}-go`], 10_000);
     } catch (e) {
       // Not the message as it is: it repeats the whole command.
       const { killed, stderr } = e as { killed?: unknown; stderr?: unknown };
       const why = killed === true ? 'Docker did not answer in time' : String(stderr ?? '').trim().split('\n').pop() || (e instanceof Error ? e.message : String(e));
+      if (asked && (killed === true || !/^Error response from daemon:/i.test(why))) throw new RemovalUnsureError(why);
       await this.runDocker(['rm', '-f', taker], 15_000).catch((e2: unknown) => {
         if (!/No such container/i.test(e2 instanceof Error ? e2.message : String(e2))) throw new RemovalUnsureError(why);
       });
