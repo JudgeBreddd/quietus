@@ -48,7 +48,7 @@ import { DEFAULT_API_TIERS, upgradeApiTiers } from '../shared/api-tiers.js';
 import { ALERT_CHANNELS, configuredChannels } from '../shared/alert-channels.js';
 
 /** Settings whose value is, or may hold, a secret (a webhook URL carries its token; the status objects carry the URL's reply). An import preview never shows their values. */
-const SECRET_SETTINGS = new Set<string>([
+export const SECRET_SETTINGS: ReadonlySet<string> = new Set<string>([
   'watcherWebhookSecret',
   'wudApiUrl',
   'resticRepo',

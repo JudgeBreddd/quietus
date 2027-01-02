@@ -172,9 +172,10 @@ describe('QUIETUS_SCHEDULERS=off (P15-0)', () => {
     }
     assert.match(index, /await startBackground\(/);
     // A repeating timer anywhere else in the server would run with the flag off: each file here is started by background.ts.
+    // stop.ts is the exception: its timer runs for the last seconds, after Docker asked Quietus to stop.
     const files = (fs.readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).sort();
     const withInterval = files.filter((f) => /\bsetInterval\(/.test(read(f)));
-    assert.deepEqual(withInterval, ['background.ts', 'backups.ts', 'monitor.ts', 'queue.ts', 'updater.ts']);
+    assert.deepEqual(withInterval, ['background.ts', 'backups.ts', 'monitor.ts', 'queue.ts', 'stop.ts', 'updater.ts']);
     // A setTimeout (or setImmediate, or node:timers) that calls itself again is a timer too. Every use is counted
     // per file: a new one fails here, so it is looked at before it is added to this list. Today's uses: the three
     // delayed first runs in background.ts; a kill timer (dump-files.ts, backup-proof.ts, rehearsal/helper.ts, and docker.ts: R17's dump time limit); a socket timeout

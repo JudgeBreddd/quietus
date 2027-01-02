@@ -17,6 +17,7 @@ import { liveProof } from './rehearsal/runner.js';
 import { runAs } from './request-scope.js';
 import { SANDBOX_API_ALIAS } from './sandbox.js';
 import { EventHub } from './sse.js';
+import { stopper } from './stop.js';
 import { StackUpdater } from './updater.js';
 
 // P15-0: read before anything else, so a mistyped QUIETUS_SCHEDULERS stops the start before any boot work.
@@ -61,6 +62,21 @@ wireAskAgent(updater, agentSessions, recipes, db);
 
 // 0.3.0, first of all: an app a stop cut off in the middle of its move. Its lock is taken now, the work goes on behind the page.
 const movesWhole = moves.recover().catch((e: unknown) => console.error(`[quietus] moves: ${e instanceof Error ? e.message : String(e)}`));
+
+const stop = stopper({
+  locks,
+  quiet: () => {
+    worker.stop();
+    monitor.stop();
+    backups.stopScheduler();
+    updater.stopWindowScheduler();
+  },
+  busy: () => backups.busy,
+  exit: () => process.exit(0),
+});
+// As the first process of its container Node gets no default for these, so Docker waited 10 seconds and killed it.
+process.on('SIGTERM', stop);
+process.on('SIGINT', stop);
 
 // Before anything can start an update: queue updates a stop cut off (once each, R02).
 updater.reportInterruptedUpdates();

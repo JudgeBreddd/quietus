@@ -24,6 +24,10 @@ Most settings are in the app. These are the ones that live in the container's en
 | `RESTIC_PASSWORD` or `RESTIC_PASSWORD_FILE` | none | Password for Restic backups |
 | `DOCKER_HOST` | the socket | Address of a Docker socket proxy |
 
+## Stopping Quietus
+
+When Docker asks it to stop, Quietus starts nothing new. Idle, it stops at once. If it is working on an app, it takes up to 8 seconds to finish. Work that needs longer is cut off, and the next start reports it. A `stop_grace_period` under 10 seconds in your compose file shortens that time.
+
 ## Finding updates
 
 **Tags that move** (`latest`, `stable`, or a bare major such as `15`) are checked by Quietus every hour. Nothing else is needed. To follow versions by number instead, press **Switch to a version tag** on the stack page: Quietus finds the tag of the image that runs now, so the app itself does not change.

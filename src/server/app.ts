@@ -28,7 +28,8 @@ import {
 } from './compose.js';
 import { ComposeNotStartedError, type ComposeTarget, ForeignVolumesRefusedError, RecipeUpRefusedError, StackBusyError, stackComposeTarget } from './compose-args.js';
 import type { RuntimeConfig } from './config.js';
-import { loginFolderMissing, pendingFor, QuietusDB } from './db.js';
+import { loginFolderMissing, pendingFor, QuietusDB, SECRET_SETTINGS } from './db.js';
+import { helperGate, linkLevel } from './levels.js';
 import { ALERT_CHANNELS } from '../shared/alert-channels.js';
 import { pingHeartbeat } from './monitor.js';
 import { sendTestAlert } from './notify.js';
@@ -106,6 +107,8 @@ export interface AppDeps {
   push?: PushOptions;
   /** The built client folder; unset = dist/client under the working folder. The browser tests build into a temp folder. */
   clientDist?: string;
+  /** This Quietus is a helper: no screen, and it answers only the link (levels.ts). */
+  helper?: boolean;
 }
 
 type HostImage = Awaited<ReturnType<DockerApi['listImages']>>[number];
@@ -152,6 +155,7 @@ export function createApp(deps: AppDeps) {
       : `Pending update stored; Quietus will execute automatically when local machine time enters ${windowTag}.`;
 
   const app = new Hono();
+  if (deps.helper) app.use('*', helperGate());
 
   // Public health check
   app.get('/api/health', async (c) => {
@@ -2362,8 +2366,21 @@ export function createApp(deps: AppDeps) {
     return c.json(body);
   });
 
+  /** Over the link a secret setting leaves empty, and `hiddenSettings` names the ones that are set. */
+  const settingsFor = <T extends object>(c: Context, s: T): T & { hiddenSettings?: string[] } => {
+    if (!linkLevel(c)) return s;
+    const hidden = Object.entries(s).filter(([k, v]) => SECRET_SETTINGS.has(k) && v);
+    return { ...s, ...Object.fromEntries(hidden.map(([k, v]) => [k, typeof v === 'string' ? '' : null])), hiddenSettings: hidden.map(([k]) => k) };
+  };
+
+  /** What comes back over the link: a secret was shown as empty, so an empty one was not changed. */
+  const withoutHidden = (c: Context, sent: unknown): unknown =>
+    linkLevel(c) && sent && typeof sent === 'object' && !Array.isArray(sent)
+      ? Object.fromEntries(Object.entries(sent).filter(([k, v]) => k !== 'hiddenSettings' && !(SECRET_SETTINGS.has(k) && !v)))
+      : sent;
+
   uiApi.get('/settings', (c) => {
-    const body: SettingsResponse = { settings: db.getSettings() };
+    const body: SettingsResponse = { settings: settingsFor(c, db.getSettings()) };
     return c.json(body);
   });
 
@@ -2383,7 +2400,7 @@ export function createApp(deps: AppDeps) {
   });
 
   uiApi.patch('/settings', async (c) => {
-    const raw = (await c.req.json().catch(() => ({}))) as unknown;
+    const raw = withoutHidden(c, (await c.req.json().catch(() => ({}))) as unknown);
     // R09: only known settings with the right shape; the 400 names the field and never repeats what was sent.
     const checked = parseSettingsPatch(raw, db.getSettings());
     if (!checked.ok && checked.refusal.code !== 'invalid-field') return c.json(checked.refusal, 400);
@@ -2442,7 +2459,7 @@ export function createApp(deps: AppDeps) {
     const changed = Object.keys(body).filter((k) => !k.endsWith('Status') && JSON.stringify(before[k]) !== JSON.stringify((settings as unknown as Record<string, unknown>)[k]));
     if (changed.length) db.addWorkLog({ queueId: null, stackName: 'system', actor: 'user', provider: null, outcome: 'info', summary: `Changed settings: ${changed.join(', ')}`, details: null });
     events.broadcast('settings', { theme: settings.theme });
-    return c.json({ settings });
+    return c.json({ settings: settingsFor(c, settings) });
   });
 
   uiApi.post('/notifications/test', async (c) => {
@@ -2469,7 +2486,7 @@ export function createApp(deps: AppDeps) {
       details: why,
     });
     events.broadcast('state', { at: Date.now() });
-    return c.json({ ok: status.ok, status, settings: updated }, answered ? 200 : 502);
+    return c.json({ ok: status.ok, status, settings: settingsFor(c, updated) }, answered ? 200 : 502);
   });
 
   // U08: alerts to this phone or browser. Its address is a secret, so every call is a POST with it in the body, never the URL.
@@ -2501,11 +2518,15 @@ export function createApp(deps: AppDeps) {
     return { ok: true };
   });
 
-  uiApi.get('/config/export', (c) => c.json(db.exportConfig()));
+  uiApi.get('/config/export', (c) => {
+    const all = db.exportConfig();
+    return c.json({ ...all, settings: settingsFor(c, all.settings) });
+  });
 
   // X13: a dry run of the import below. Same checks, same words, writes nothing; the import still asks the retention confirm itself.
   uiApi.post('/config/import/preview', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Parameters<QuietusDB['importConfig']>[0];
+    if (body && typeof body === 'object' && 'settings' in body) Object.assign(body, { settings: withoutHidden(c, body.settings) });
     try {
       parseImportDoc(body, db.getSettings(), (name) => db.getStack(name));
     } catch (err) {
@@ -2523,6 +2544,7 @@ export function createApp(deps: AppDeps) {
 
   uiApi.post('/config/import', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Parameters<QuietusDB['importConfig']>[0];
+    if (body && typeof body === 'object' && 'settings' in body) Object.assign(body, { settings: withoutHidden(c, body.settings) });
     // R09: the whole document is checked first; a refusal names the stack and the field, and nothing is written.
     try {
       parseImportDoc(body, db.getSettings(), (name) => db.getStack(name));
@@ -2631,7 +2653,7 @@ export function createApp(deps: AppDeps) {
 
   // Serve built Vite/React frontend in production
   const clientDist = deps.clientDist ?? path.resolve(process.cwd(), 'dist/client');
-  if (fs.existsSync(clientDist)) mountClient(app, clientDist);
+  if (!deps.helper && fs.existsSync(clientDist)) mountClient(app, clientDist);
 
   /** Every registered handler and middleware (method ALL = `.use`), straight from Hono. */
   const routes = (): Array<{ method: string; path: string }> => app.routes.map((r) => ({ method: r.method, path: r.path }));

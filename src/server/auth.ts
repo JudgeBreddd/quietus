@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { Context, Next } from 'hono';
 import type { QuietusDB } from './db.js';
+import { linkLevel } from './levels.js';
 
 const COOKIE_NAME = 'quietus_session';
 
@@ -132,6 +133,11 @@ export function loginClient(c: Context, socket: string, hops: number): string {
 
 export function requireAuth(db: QuietusDB) {
   return async (c: Context, next: Next) => {
+    // On a helper: the main Quietus checked its own login, and helperGate checked the level. A helper has no accounts.
+    if (linkLevel(c)) {
+      c.set('user', 'main');
+      return next();
+    }
     if (!db.hasAdminUser()) {
       return c.json({ error: 'setup-required' }, 401);
     }

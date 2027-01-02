@@ -103,6 +103,7 @@ function fmtBytes(n: number): string {
 export class BackupManager {
   private scheduleTimer: NodeJS.Timeout | null = null;
   private scheduleRunning = false;
+  private stopped = false;
   /** Its own flag: a proof can take an hour, and a daily backup must not miss its hour for it. */
   private proving = false;
   /** The clock of the daily gone-check below; a test sets it. */
@@ -129,6 +130,12 @@ export class BackupManager {
 
   stopScheduler(): void {
     if (this.scheduleTimer) clearInterval(this.scheduleTimer);
+    this.stopped = true;
+  }
+
+  /** A scheduled backup runs now; it takes no stack lock. */
+  get busy(): boolean {
+    return this.scheduleRunning;
   }
 
   async runDueScheduledBackups(onChanged?: () => void): Promise<number> {
@@ -139,6 +146,7 @@ export class BackupManager {
       const now = new Date(this.now());
       const nowMs = now.getTime();
       for (const stack of this.db.listStacks()) {
+        if (this.stopped) break;
         if (!stack.backupSchedule || stack.backupSchedule === 'off') continue;
         if (stack.hold) continue; // a held stack is not backed up (or pruned) until an operator clears the hold
         if (stack.containers.length === 0) continue;
