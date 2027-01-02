@@ -27,7 +27,7 @@ services:
       - /srv/stacks:/srv/stacks
 ```
 
-`GET /api/machines` then shows it as `connected`. Every address under `/api/` works for that machine as `/api/m/<machine id>/`: `GET /api/m/<id>/stacks` lists its stacks.
+`GET /api/machines` then shows it as `connected`. Every address under `/api/` works for that machine as `/api/m/<machine id>/`: `GET /api/m/<id>/stacks` lists its stacks. These do not work for another machine, and answer `not-over-the-link`: signing in and out (`/api/auth/`), alerts to a phone (`/api/push/`), the watcher's webhooks, API keys, the operator API (`/api/v1/`) and the agents' own addresses. A read that gets no answer within 30 seconds ends with a 504.
 
 **The key** works for one machine and for 24 hours. At first contact the helper swaps it for a lasting one in its data folder, so you can leave the old key in the file. Treat it as a password until then.
 
@@ -39,11 +39,11 @@ With `QUIETUS_JOIN` set but empty, Quietus does not start. It would otherwise st
 
 | Level | May |
 |---|---|
-| `watch` | Look. No compose file or `.env`, since they can hold passwords |
+| `watch` | Look, also at the apps' logs as they are. No compose file, `.env` or template, and no own commands, notes or probe address of an app, since they can hold passwords |
 | `everyday` | Also start, stop, update, back up, skip and rehearse |
 | `everything` (default) | Also edit files and settings, run commands, restore and delete |
 
-Passwords and webhook addresses in a helper's settings never cross the link. Settings show them as empty and name them in `hiddenSettings`.
+Passwords and webhook addresses in a helper's settings never cross the link. Settings show them as empty and name them in `hiddenSettings`. Saving an empty one changes nothing; `null` removes it. A test alert says only whether it arrived; that machine's work log says why not.
 
 The level protects a machine from mistakes. It does not protect it from someone who took over the main Quietus, because that person can change the level.
 
@@ -56,6 +56,7 @@ The level protects a machine from mistakes. It does not protect it from someone 
 | The main one moves to new hardware | Move its data folder. The `link` folder in it is its identity; without it every machine needs a new key |
 | A helper lost its data folder | Its used key no longer works. Make a new one with `POST /api/machines/<id>/key`, put it in `QUIETUS_JOIN` and start the helper again |
 | A key may have leaked | The same: a new key ends the old one and its connection at once |
+| The log says two machines use one key | A data folder was copied. Add the second machine as one of its own and put its new key in `QUIETUS_JOIN` there |
 | You remove a machine | `DELETE /api/machines/<id>` ends its connection at once. Then stop the helper on that machine. Its apps keep running |
 
 A helper's log says why it can't connect.
@@ -66,5 +67,6 @@ A helper's log says why it can't connect.
 - It is encrypted with TLS 1.3. The main one makes its own certificate, and the key names that certificate. A helper tells nothing to anything else that answers at the address.
 - **The certificate lasts 100 years, and nothing stops at its end.** A helper compares the certificate itself and never looks at its dates.
 - The main one keeps only hashes of the keys.
+- Nobody can open, change or list Quietus's own data folder through the file editor or the operator API, also when it is in a stack folder. A rehearsal of the main Quietus runs on a copy without these keys. A helper's own stack is not rehearsed.
 - A connection that has not shown a valid key is closed after 10 seconds, at most 32 of them are held, and they can send 4 KB.
 - A helper can ask nothing of the main one. It only answers, and its answers are passed on as data, never as a page.
