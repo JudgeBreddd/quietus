@@ -45,15 +45,19 @@ describe('the container of the next version', () => {
       Image: IMAGE,
       Env: [`QUIETUS_JOIN=${KEY}`, 'QUIETUS_STACKS_DIR=/opt/stacks'],
       Labels: { mine: 'yes' },
+      AttachStdin: false,
+      Domainname: '',
       HostConfig: {
         Binds: ['/var/run/docker.sock:/var/run/docker.sock', '/srv/quietus/data:/data', '/srv/quietus/backups:/backups'], RestartPolicy: { Name: 'unless-stopped', MaximumRetryCount: 0 }, NetworkMode: 'bridge',
-        Memory: 512, LogConfig: { Type: 'json-file', Config: {} },
+        Memory: 512, LogConfig: { Type: 'json-file', Config: {} }, ConsoleSize: [0, 0],
       },
       NetworkingConfig: { EndpointsConfig: { bridge: {} } },
     });
   });
   it('keeps what its owner set: a command, a user, a name on the network, an address, a host name', () => {
     const body = next(old({ Config: { Cmd: ['sh'], User: '1000', Hostname: 'attic', StopTimeout: 30 }, net: { Aliases: ['q', OLD.slice(0, 12)], IPAMConfig: { IPv4Address: '10.0.0.9' } } }));
+    const zero = next(old({ Config: { StopTimeout: 0 }, HostConfig: { MemorySwappiness: 0, Init: false, CpuShares: null } }));
+    assert.deepEqual([zero.StopTimeout, zero.HostConfig], [0, { ...(next(old()).HostConfig as object), MemorySwappiness: 0, Init: false }], 'zero and "no" are settings too');
     assert.deepEqual([body.Cmd, body.User, body.Hostname, body.StopTimeout], [['sh'], '1000', 'attic', 30]);
     assert.deepEqual(body.NetworkingConfig, { EndpointsConfig: { bridge: { Aliases: ['q'], IPAMConfig: { IPv4Address: '10.0.0.9' } } } });
   });
@@ -79,8 +83,8 @@ it('only a higher version is newer', () => {
 });
 
 describe('a helper hands over to a newer version', () => {
-  function helper(t: TestContext, o: { old?: Whole; me?: Partial<OwnHelper>; image?: object; here?: boolean; next?: { status?: string; key?: string }; run?: (args: string[]) => string; free?: (dir: string) => number } = {}) {
-    const dir = tmpDir(t, 'q-update-');
+  function helper(t: TestContext, o: { dir?: string; old?: Whole; me?: Partial<OwnHelper>; image?: object; here?: boolean; next?: { status?: string; key?: string }; run?: (args: string[]) => string; free?: (dir: string) => number } = {}) {
+    const dir = o.dir ?? tmpDir(t, 'q-update-');
     const before = process.env.QUIETUS_JOIN;
     process.env.QUIETUS_JOIN = KEY;
     t.after(() => void (before === undefined ? delete process.env.QUIETUS_JOIN : (process.env.QUIETUS_JOIN = before)));
@@ -156,6 +160,9 @@ describe('a helper hands over to a newer version', () => {
     ['its data is in the container', { me: { outside: false } }, /inside its container/],
     ['its data folder cannot be mounted alone', { me: { data: undefined } }, /inside its container/],
     ['it reaches Docker another way', { me: { socket: null } }, /another way than a mounted socket/],
+    ['its data folder has a comma', { me: { data: { type: 'bind', source: '/srv/a,ro' } } }, /cannot mount a path with a comma.*\/srv\/a,ro/],
+    ['its data folder has a quote', { me: { data: { type: 'bind', source: '/srv/a"b' } } }, /cannot mount a path/],
+    ['its socket has a comma', { me: { socket: '/run/a,b.sock' } }, /cannot mount a path/],
     ['it runs another image', { old: old({ Config: { Image: 'quietus:mine' } }) }, /an image of its own \(quietus:mine\)/],
     ['an image whose name only begins the same', { old: old({ Config: { Image: 'ghcr.io/judgebreddd/quietus-agent:1' } }) }, /an image of its own/],
     ['a setting is unknown', { old: old({ HostConfig: { Glitter: 3 } }) }, /Glitter/],
@@ -290,7 +297,11 @@ describe('a helper hands over to a newer version', () => {
     assert.deepEqual(h.log(), [line]);
   });
   it('a go nobody took is taken back', async (t) => {
-    const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
+    const late: boolean[] = [];
+    const h = helper(t, { run: (a) => (a[0] === 'rm' && a[2] === SWAPPER && h.files.state() && late.push(h.files.take('swap')), a[0] === 'ps' ? SWAPPER : '') });
+    // Left over from an update before this one.
+    h.files.give();
+    h.files.take('swap');
     let over: () => void = () => undefined;
     const ended = new Promise<void>((r) => (over = r));
     let n = 0;
@@ -302,6 +313,7 @@ describe('a helper hands over to a newer version', () => {
     await h.u.start(to);
     await ended;
     assert.deepEqual(h.cli.filter((c) => c[0] === 'rm').slice(0, 1), [['rm', '-f', SWAPPER]]);
+    assert.deepEqual(late, [false], 'the go is taken back before its container is removed');
     assert.ok(h.cli.some((c) => c.join(' ') === `rm ${NEW}`));
     assert.deepEqual([h.files.state(), h.locks.paused(), h.files.failed()], [null, false, []]);
     assert.match(String(h.log()[0]?.[2]), /did not begin/);
@@ -319,19 +331,132 @@ describe('a helper hands over to a newer version', () => {
       assert.equal(h.locks.paused(), false);
       assert.match(String(h.log()[0]?.[2]), /started again before it began/);
     }
-    const h = helper(t);
+    const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
     await h.u.start(to);
     h.files.save({ ...h.files.state()!, step: 'started' });
     h.locks.pause(0);
     h.cli.length = 0;
     h.during(() => new Promise(() => undefined));
     h.make().atBoot();
-    assert.deepEqual([h.locks.paused(), h.cli], ['updated', []]);
+    await nap();
+    assert.deepEqual([h.locks.paused(), h.verbs()], ['updated', ['ps', 'ps']], 'it only looks that the swap container is there');
+    h.cli.length = 0;
     fs.writeFileSync(h.files.file('state.json'), '{');
     h.locks.pause(0);
     const a = await h.make().start(to);
     assert.ok(!a.started && /cannot be read/.test(a.message));
     assert.deepEqual(h.cli, []);
+  });
+
+  const nap = () => new Promise((r) => setTimeout(r, 20));
+  for (const from of ['follow', 'atBoot'] as const)
+    it(`a swap that has begun is never cut off by the helper (${from})`, async (t) => {
+      const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
+      let n = 0;
+      h.during(async () => {
+        // The swap container takes the go in the last moment, and is slow to note its first step.
+        if (++n === 1 && from === 'follow') {
+          h.files.save({ ...h.files.state()!, goUntil: Date.now() - 16_000 });
+          assert.equal(h.files.take('swap'), true);
+        }
+        if (n === 5) h.files.save({ ...h.files.state()!, step: 'stopping' });
+        if (n > 25) await new Promise(() => undefined);
+      });
+      if (from === 'atBoot') {
+        h.during(() => new Promise(() => undefined));
+        await h.u.start(to);
+        h.files.take('swap');
+        h.during(async () => {
+          if (++n === 5) h.files.save({ ...h.files.state()!, step: 'stopping' });
+          if (n > 25) await new Promise(() => undefined);
+        });
+        h.make().atBoot();
+      } else await h.u.start(to);
+      for (let i = 0; n <= 25 && i < 100; i++) await nap();
+      assert.ok(n > 25);
+      const verbs = h.verbs();
+      assert.ok(!verbs.slice(verbs.indexOf('run')).includes('rm'), h.cli.join(' | '));
+      assert.deepEqual([h.files.state()?.step, h.locks.paused()], ['stopping', 'updated']);
+    });
+  for (const step of ['go', 'stopping', 'started', 'joined', 'back'] as const)
+    it(`a swap at "${step}" whose container is gone: the helper starts another one, which ends it, and the next update is taken`, async (t) => {
+      let runs = 0;
+      const h = helper(t, { run: (a) => (a[0] === 'run' && runs++, '') });
+      await h.u.start(to);
+      h.files.take('swap');
+      h.files.save({ ...h.files.state()!, step });
+      const name = (c: string[] | undefined) => c?.[c.indexOf('--name') + 1];
+      const first = h.cli.find((c) => c[0] === 'run');
+      h.cli.length = 0;
+      let n = 0;
+      h.during(async () => {
+        if (++n === 1) h.files.end(h.files.state()!, { ok: false, why: 'x' });
+        if (n > 1) await new Promise(() => undefined);
+      });
+      h.make().atBoot();
+      for (let i = 0; h.files.state() && i < 50; i++) await nap();
+      assert.equal(runs, 2);
+      assert.deepEqual(h.cli.find((c) => c[0] === 'run'), first, 'the same container, by the same name, so there are never two');
+      assert.match(String(name(first)), /^quietus-swap-[0-9a-f]{8}$/);
+      for (let i = 0; h.locks.paused() && i < 50; i++) await nap();
+      assert.deepEqual(await h.make().start(to), { started: true });
+    });
+  it('only a clear answer of Docker counts as "its container is gone"; one that was stopped is started', async (t) => {
+    for (const [ps, verbs] of [
+      [() => fail('Cannot connect'), ['ps']],
+      [() => 'Warning: something', ['ps']],
+      [(a: string[]) => (a[1] === '-aq' ? SWAPPER : ''), ['ps', 'ps', 'start']],
+    ] as const) {
+      const h = helper(t);
+      await h.u.start(to);
+      h.files.save({ ...h.files.state()!, step: 'started' });
+      const again = helper(t, { dir: h.dir, run: (a) => (a[0] === 'ps' ? ps(a) : '') });
+      again.make().atBoot();
+      await nap();
+      assert.deepEqual(again.verbs(), verbs);
+      assert.equal(again.locks.paused(), 'updated');
+    }
+  });
+  it('an old version started by hand after a swap that got stuck: a swap container puts the rest back', async (t) => {
+    const h = helper(t);
+    await h.u.start(to);
+    h.files.end({ ...h.files.state()!, backs: 10 }, { ok: false, stuck: true, why: 'x' });
+    h.cli.length = 0;
+    h.make().atBoot();
+    await nap();
+    assert.deepEqual([h.files.state()?.step, h.files.state()?.backs, h.verbs()], ['back', 0, ['ps', 'run']]);
+    assert.equal(h.log()[0]?.[0], 'rollback-failed');
+  });
+  it('a state that cannot be read: after some minutes its swap container goes, and the helper works', async (t) => {
+    const h = helper(t, { run: (a) => (a[0] === 'ps' ? SWAPPER : '') });
+    await h.u.start(to);
+    fs.writeFileSync(h.files.file('state.json'), '{');
+    h.cli.length = 0;
+    h.during(async () => undefined);
+    h.make().atBoot();
+    assert.equal(h.locks.paused(), false);
+    await nap();
+    assert.deepEqual(h.cli.at(-1), ['rm', '-f', SWAPPER]);
+  });
+  it('a removal that begins during the download wins: nothing is made', async (t) => {
+    const h = helper(t, { run: (a) => (a[0] === 'pull' && h.locks.pause(60_000, 'removed'), '') });
+    const a = await h.u.start(to);
+    assert.ok(!a.started && a.error === 'helper-updating');
+    assert.deepEqual([h.made, h.verbs(), h.locks.paused(), h.files.state()], [[], ['pull', 'ps'], 'removed', null]);
+  });
+  it('a Docker that took too long gets no go', async (t) => {
+    const now = Date.now;
+    let later = 0;
+    const h = helper(t, { run: (a) => (a[0] === 'run' && (later = 100_000), '') });
+    t.mock.method(Date, 'now', () => now() + later);
+    const a = await h.u.start(to);
+    assert.ok(!a.started && /did not answer in time/.test(a.message));
+    assert.deepEqual([h.files.state(), h.files.begun()], [null, false]);
+  });
+  it('a version that did not connect once is tried again', async (t) => {
+    const h = helper(t);
+    h.files.addFailed({ version: '0.4.1', digest: DIGEST, why: 'did not connect', at: '', sure: false });
+    assert.deepEqual(await h.u.start(to), { started: true });
   });
   it('a link that stands is noted for a swap that is under way, and only then', async (t) => {
     const h = helper(t);

@@ -105,7 +105,10 @@ A helper is replaced by a container of the newer version. Its apps keep running.
 4. The new version stays once its connection to the main one has stood for 10 seconds. If that takes longer than 2 minutes, or if it stops or never starts, the old version comes back with its database as it was.
 
 - **A power cut is no problem.** Every step is written down first. After the restart the update is finished or taken back.
-- **A version that failed** is remembered with the reason, and the helper does not try it again by itself. A repaired image has another digest, so that one is tried.
+- **The second container** removes itself at the end. If somebody removes it halfway, the helper that runs starts it again. If no helper runs then, `docker start quietus` is enough: the update is then finished or taken back.
+- **If you start the old version by hand** while the new one is being tried, it is stopped once more, gets its own database back and starts again.
+- **A version that stops by itself or can't start** is remembered with the reason, and the helper does not try it again by itself. One that did not connect is remembered only after the second time, because the main one may have been off. A repaired image has another digest, so that one is tried.
+- **An old container that can't be removed** stays, stopped. The work log names it and gives the command.
 - **The copy of the database** stays in `link/swap/before.db` in the data folder until the next update that works.
 - **It waits** while an update, a backup or a restore runs there. During its own update the helper starts nothing new.
 - **Your settings are copied:** mounts, environment, labels, ports, networks with their names and fixed addresses, host name, restart rule, limits, rights, devices, DNS and logging. What the old image set itself comes from the new image instead.
@@ -116,6 +119,7 @@ A helper is replaced by a container of the newer version. Its apps keep running.
 - it was started with `--rm`, uses the network or the volumes of another container, or has data on a volume without a name;
 - it does not run `ghcr.io/judgebreddd/quietus`, or reaches Docker by another way than a mounted socket;
 - its data folder is a folder inside a volume, or something else is mounted in it;
+- the path of its data folder or of the Docker socket has a comma, a double quote or a line break;
 - the disk has no room for the image and two copies of the database, with 256 MB to spare;
 - the machine is set to "Watch only".
 

@@ -26,8 +26,9 @@ const stateShape = z.object({
   name: z.string().min(1),
   newName: z.string().min(1),
   aside: z.string().min(1),
-  /** The old container's own restart rule. */
+  /** The old container's own restart rule, and the number of tries of "on-failure". */
   policy: z.string(),
+  retries: z.number().default(0),
   from: z.string(),
   version: z.string(),
   digest: z.string(),
@@ -36,10 +37,15 @@ const stateShape = z.object({
   ran: z.boolean(),
   /** It was the new version's fault; that version with that digest is not tried again by itself. */
   fault: z.boolean(),
+  /** It may have been: the new version did not connect. Only the second time in a row counts. */
+  maybe: z.boolean().default(false),
   why: z.string(),
-  /** How often the swap container was started again in the middle, and how often it tried to go back. */
+  /** How often the swap container was started again in the middle, tried to go back, and tried to remove the old container. */
   resumed: z.number(),
   backs: z.number(),
+  ends: z.number().default(0),
+  /** What went wrong last, in Docker's words. */
+  last: z.string().default(''),
 });
 export type SwapState = z.infer<typeof stateShape>;
 
@@ -57,7 +63,7 @@ const resultShape = z.object({
 });
 export type SwapResult = z.infer<typeof resultShape>;
 
-const failedShape = z.array(z.object({ version: z.string(), digest: z.string(), why: z.string(), at: z.string() }));
+const failedShape = z.array(z.object({ version: z.string(), digest: z.string(), why: z.string(), at: z.string(), sure: z.boolean().default(true) }));
 export type FailedVersion = z.infer<typeof failedShape>[number];
 const KEEP_FAILED = 20;
 
@@ -65,11 +71,15 @@ const KEEP_FAILED = 20;
 function write(file: string, value: unknown): void {
   fs.writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600, flush: true });
   fs.renameSync(`${file}.new`, file);
-  const dir = fs.openSync(path.dirname(file), 'r');
+  syncPath(path.dirname(file));
+}
+/** What was written to this file, or renamed and removed in this folder, is on the disk after this. */
+export function syncPath(at: string): void {
+  const fd = fs.openSync(at, 'r');
   try {
-    fs.fsyncSync(dir);
+    fs.fsyncSync(fd);
   } finally {
-    fs.closeSync(dir);
+    fs.closeSync(fd);
   }
 }
 
@@ -94,7 +104,7 @@ export class SwapFiles {
     }
   }
 
-  private put(name: string, value: unknown): void {
+  put(name: string, value: unknown): void {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     write(this.file(name), value);
   }
@@ -106,7 +116,37 @@ export class SwapFiles {
     this.put('state.json', s);
   }
   over(): void {
-    fs.rmSync(this.file('state.json'), { force: true });
+    this.drop('state.json');
+  }
+  private drop(...names: string[]): void {
+    for (const n of names) fs.rmSync(this.file(n), { force: true });
+    if (fs.existsSync(this.dir)) syncPath(this.dir);
+  }
+
+  /**
+   * The go is a file that can be taken once: by the swap container, which then has to bring the swap to an end, or by the
+   * helper, which then takes everything back. Renaming it is one act, so only one of them gets it, and the name says who,
+   * also when the power goes right after it.
+   */
+  give(): void {
+    this.put('go', {});
+  }
+  take(by: 'swap' | 'helper'): boolean {
+    try {
+      fs.renameSync(this.file('go'), this.file(`taken-by-${by}`));
+    } catch (e) {
+      if (!(e instanceof Error && 'code' in e && e.code === 'ENOENT')) throw e;
+    }
+    if (fs.existsSync(this.dir)) syncPath(this.dir);
+    return fs.existsSync(this.file(`taken-by-${by}`));
+  }
+  /** The swap container has begun: from here on only one of its kind may end it. */
+  begun(): boolean {
+    return fs.existsSync(this.file('taken-by-swap'));
+  }
+  /** Before a new swap is prepared. */
+  clear(): void {
+    this.drop('go', 'taken-by-swap', 'taken-by-helper');
   }
 
   result(): SwapResult | null {
@@ -119,7 +159,7 @@ export class SwapFiles {
   failed(): FailedVersion[] {
     return this.read('failed.json', failedShape) ?? [];
   }
-  addFailed(f: FailedVersion): void {
+  addFailed(f: z.input<typeof failedShape>[number]): void {
     this.put('failed.json', [...this.failed().filter((x) => x.digest !== f.digest || x.version !== f.version), f].slice(-KEEP_FAILED));
   }
 
@@ -136,7 +176,8 @@ export class SwapFiles {
   end(s: SwapState, how: { ok: boolean; stuck?: boolean; why?: string }): void {
     const at = new Date().toISOString();
     const why = how.why ?? '';
-    if (!how.ok && s.fault) this.addFailed({ version: s.version, digest: s.digest, why, at });
+    const again = this.failed().some((x) => x.version === s.version && x.digest === s.digest);
+    if (!how.ok && (s.fault || s.maybe)) this.addFailed({ version: s.version, digest: s.digest, why, at, sure: s.fault || again });
     this.saveResult({ ok: how.ok, stuck: how.stuck ?? false, from: s.from, version: s.version, digest: s.digest, why, at, noted: false });
     if (how.stuck) this.save({ ...s, step: 'stuck' });
     else this.over();

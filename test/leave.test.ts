@@ -93,6 +93,7 @@ describe('a helper removes its own container', () => {
     ['its backups are in the container', () => withData(own({ Mounts: own().Mounts!.filter((m) => m.Destination !== '/backups') })), PROBE, /would go with it/],
     ['its data is in memory', () => withData(own({ Mounts: own().Mounts!.map((m) => (m.Destination === '/data' ? { Type: 'tmpfs', Source: '', Destination: '/data' } : m)) })), PROBE, /would go with it/],
     ['Docker deletes it when it stops, and its volumes too', () => withData(own({ HostConfig: { AutoRemove: true }, Mounts: own().Mounts!.map((m) => (m.Destination === '/backups' ? { Type: 'volume', Name: 'x', Source: '/v/x', Destination: '/backups' } : m)) })), PROBE, /--rm/],
+    ['its socket has a comma in its path', () => withData(own({ Mounts: own().Mounts!.map((m) => (m.Destination === '/var/run/docker.sock' ? { ...m, Source: '/run/a,b.sock' } : m)) })), PROBE, /cannot mount a path with a comma/],
     ['the socket is not mounted', () => withData(own({ Mounts: own().Mounts!.slice(1) })), PROBE, /another way than a mounted socket/],
     ['it reaches Docker over the network', () => withData(own()), PROBE, /another way than a mounted socket/, 'tcp://proxy:2375'],
   ];

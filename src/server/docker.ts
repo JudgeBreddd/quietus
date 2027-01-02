@@ -88,6 +88,12 @@ export interface OwnHelper extends HelperPlace {
   data?: { type: 'bind' | 'volume'; source: string } | undefined;
 }
 
+/** `--mount` is a list with commas: such a path would be read as more than a path. */
+export function mountable(at: string): string {
+  if (/[,"\r\n]/.test(at)) throw new Error(`Docker cannot mount a path with a comma, a quote or a line break: ${JSON.stringify(at)}`);
+  return at;
+}
+
 /** The mount that holds the data folder, cut down to that folder. A folder inside a volume cannot be mounted alone. */
 function ownData(m: { Type?: string; Name?: string; Source?: string; Destination?: string }): OwnHelper['data'] {
   const inside = path.posix.relative(m.Destination ?? '', sandboxDataDir());
@@ -763,6 +769,7 @@ export class DockerClient {
     if (!outside) throw new Error('its data or its backups are inside its container, and would go with it');
     if (volumesGo) throw new Error('it was started with --rm, so Docker may delete the volumes of its data or backups with it');
     if (!socket) throw new Error('it reaches Docker by another way than a mounted socket');
+    mountable(socket);
     const name = `quietus-leave-${crypto.randomUUID().slice(0, 8)}`;
     let [taker, asked] = [name, false];
     try {

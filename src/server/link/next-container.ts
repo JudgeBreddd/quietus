@@ -31,7 +31,7 @@ const NETWORK_NOT = ['MacAddress', 'NetworkID', 'EndpointID', 'Gateway', 'IPAddr
 
 const unset = (v: unknown): boolean => v === null || v === undefined || v === '' || v === 0 || v === false || (Array.isArray(v) ? v.every(unset) : typeof v === 'object' && Object.keys(v).length === 0);
 const same = (a: unknown, b: unknown): boolean => (unset(a) && unset(b)) || JSON.stringify(a) === JSON.stringify(b);
-const pick = (from: Rec, keys: readonly string[]): Rec => Object.fromEntries(keys.filter((k) => !unset(from[k])).map((k) => [k, from[k]]));
+const pick = (from: Rec, keys: readonly string[]): Rec => Object.fromEntries(keys.filter((k) => from[k] !== null && from[k] !== undefined).map((k) => [k, from[k]]));
 function onlyKnown(what: string, from: Rec, known: readonly string[]): void {
   const odd = Object.keys(from).filter((k) => !unset(from[k]) && !known.includes(k));
   if (odd.length) throw new Error(`its container has a setting this version does not know how to copy: ${odd.map((k) => `${what}${k}`).join(', ')}`);
