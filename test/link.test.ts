@@ -726,18 +726,17 @@ describe('removing a machine and its helper', () => {
     assert.equal((await m.ask('POST', `/api/machines/${'0'.repeat(32)}/leave`)).status, 404);
   });
 
-  it('what a helper answers is only passed on in the shape this version knows', async (t) => {
-    const m = await mainOne(t, { times: quick });
-    const { id, key } = await m.add('attic');
-    let say: unknown = { container: 'a; reboot', dataFolder: '/x' };
-    helperOn(t, key, { fetch: () => Response.json(say) });
-    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
-    for (say of [{ container: 'a; reboot', dataFolder: '/x' }, { container: 'a' }, 'x'.repeat(70_000)]) {
+  it('what a helper answers is only passed on in the shape this version knows, also when it then goes', async (t) => {
+    for (const say of [{ container: 'a; reboot', dataFolder: '/x' }, { container: 'a' }, 'x'.repeat(70_000)]) {
+      const m = await mainOne(t, { times: quick });
+      const { id, key } = await m.add('attic');
+      const h: ReturnType<typeof helperOn> = helperOn(t, key, { fetch: () => (setTimeout(() => h.helper.close(), 200), Response.json(say)) });
+      await until('it joins', async () => (await m.stateOf(id)) === 'connected');
       const res = await m.ask('POST', `/api/machines/${id}/leave`);
       assert.equal(res.status, 502);
       assert.doesNotMatch(await res.text(), /reboot|xxx/);
+      assert.equal((await m.list()).machines.length, 1);
     }
-    assert.equal((await m.list()).machines.length, 1);
   });
 
   it('a new machine with the name of a removed one is another machine', async (t) => {
