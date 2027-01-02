@@ -199,3 +199,27 @@ describe('what a level below "Everything" is not shown', () => {
     }
   });
 });
+
+describe('alerts of a helper', () => {
+  it('a test over the link says whether it arrived, and nothing of what the address answered', async (t) => {
+    const h = helper(t);
+    t.mock.method(globalThis, 'fetch', async () => new Response('MARKER in the reply', { status: 400, statusText: 'MARKER' }));
+    h.db.updateSettings({ genericWebhookUrl: 'https://hooks.example.invalid/T0KEN' });
+    const res = await h.link('everything', 'POST', '/api/notifications/test', { target: 'generic' });
+    const text = await res.text();
+    const body = JSON.parse(text) as { ok: boolean; status: { ok: boolean; message: string } };
+    assert.deepEqual([body.ok, body.status.ok], [false, false]);
+    assert.match(body.status.message, /did not arrive/);
+    assert.ok(!text.includes('MARKER') && !text.includes('T0KEN'), text);
+  });
+
+  it('a secret is removed with null; empty still means it was not changed', async (t) => {
+    const h = helper(t);
+    h.db.updateSettings({ discordWebhookUrl: 'https://hooks.example.invalid/T0KEN' });
+    const save = (v: unknown) => h.link('everything', 'PATCH', '/api/settings', { discordWebhookUrl: v });
+    assert.equal((await save('')).status, 200);
+    assert.notEqual(h.db.getSettings().discordWebhookUrl, '');
+    assert.equal((await save(null)).status, 200);
+    assert.equal(h.db.getSettings().discordWebhookUrl, '');
+  });
+});

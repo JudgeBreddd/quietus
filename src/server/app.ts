@@ -2376,10 +2376,17 @@ export function createApp(deps: AppDeps) {
     return { ...s, ...Object.fromEntries(hidden.map(([k, v]) => [k, typeof v === 'string' ? '' : null])), hiddenSettings: hidden.map(([k]) => k) };
   };
 
-  /** What comes back over the link: a secret was shown as empty, so an empty one was not changed. */
+  /**
+   * What comes back over the link: a secret was shown as empty, so an empty one was not changed. Null removes it. A
+   * channel's last result is this machine's own and is never taken from there.
+   */
   const withoutHidden = (c: Context, sent: unknown): unknown =>
     linkLevel(c) && sent && typeof sent === 'object' && !Array.isArray(sent)
-      ? Object.fromEntries(Object.entries(sent).filter(([k, v]) => k !== 'hiddenSettings' && !(SECRET_SETTINGS.has(k) && !v)))
+      ? Object.fromEntries(
+          Object.entries(sent)
+            .filter(([k, v]) => k !== 'hiddenSettings' && !(SECRET_SETTINGS.has(k) && (v === '' || k.endsWith('Status'))))
+            .map(([k, v]) => [k, SECRET_SETTINGS.has(k) && v === null ? '' : v]),
+        )
       : sent;
 
   uiApi.get('/settings', (c) => {
@@ -2489,7 +2496,9 @@ export function createApp(deps: AppDeps) {
       details: why,
     });
     events.broadcast('state', { at: Date.now() });
-    return c.json({ ok: status.ok, status, settings: settingsFor(c, updated) }, answered ? 200 : 502);
+    // What the address answered can hold its secret: over the link only whether it arrived.
+    const shown = linkLevel(c) ? { ...status, message: status.ok ? 'Delivered' : "The test did not arrive. That machine's work log says why." } : status;
+    return c.json({ ok: status.ok, status: shown, settings: settingsFor(c, updated) }, answered ? 200 : 502);
   });
 
   // U08: alerts to this phone or browser. Its address is a secret, so every call is a POST with it in the body, never the URL.
