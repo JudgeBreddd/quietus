@@ -396,6 +396,7 @@ describe('levels and machines over the link', () => {
 
   it('a helper answers nothing but /api/', async (t) => {
     const m = await mainOne(t);
+    m.link.changed = () => undefined; // the main one's own first look at a new machine
     const { id, key } = await m.add('narrow');
     const reached: string[] = [];
     helperOn(t, key, { fetch: (r) => (reached.push(new URL(r.url).pathname), Response.json({})) });
@@ -407,6 +408,7 @@ describe('levels and machines over the link', () => {
 
   it('one machine is never reached through the address of another, whatever is in it', async (t) => {
     const m = await mainOne(t);
+    m.link.changed = () => undefined; // the main one's own first look at a new machine
     const [a, b] = [await m.add('a'), await m.add('b')];
     const reached: string[] = [];
     for (const [who, k] of [['a', a.key], ['b', b.key]] as const)

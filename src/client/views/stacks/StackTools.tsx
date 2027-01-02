@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react';
 import type { ContainerWhy, StackRecord } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { describeFailure, isProtected, type Status } from './shared';
 import { StatusBanner } from './StatusBanner';
 
@@ -22,6 +22,7 @@ function networkLine(c: ContainerWhy): string {
 
 /** The owner's own repair tools: what Docker says about networks and ports now, and a command in a container. */
 export function StackTools({ stack, busy }: { stack: StackRecord; busy: boolean }) {
+  const api = useApi();
   const running = stack.containers.filter((c) => c.state === 'running');
   const locked = isProtected(stack);
   const [working, setWorking] = useState<'why' | 'exec' | null>(null);

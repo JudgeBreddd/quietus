@@ -3,12 +3,13 @@ import { Trash2 } from 'lucide-react';
 import type { OrphanVolumeInfo } from '@shared/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 import { formatBytes } from '@/lib/utils';
 
 /** Anonymous volumes no container uses (what `docker volume prune` removes): list and remove. */
 export function OrphanVolumesDialog(props: { open: boolean; onOpenChange: (open: boolean) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
+  const api = useApi();
   const { open, onOpenChange, busy, setBusy } = props;
   const [volumes, setVolumes] = useState<OrphanVolumeInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);

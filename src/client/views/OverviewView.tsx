@@ -10,7 +10,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent } from '@/components/dialog';
 import { InfoTip } from '@/components/info-tip';
 import { WatchOnlyBanner } from '@/components/setup-check';
-import { api } from '@/lib/api';
+import { useApi, useMachine } from '@/lib/machine';
+import { stackHash } from '@/lib/route';
 import { SkippedUpdateRow } from '@/components/skipped-update';
 import { activeSkips, reviewDue } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
@@ -64,6 +65,8 @@ export function OverviewView(props: {
   onRefresh: () => Promise<void>;
   onSaveSettings: (patch: Partial<QuietusSettings>) => Promise<void>;
 }) {
+  const api = useApi();
+  const machine = useMachine();
   const { metrics, stacks, settings, unassigned, activeQueue, recentLogs, backups, onAssignTier, onNavigate, onRefresh } = props;
   const [modal, setModal] = useState<KpiModal>(null);
   const [showAllInbox, setShowAllInbox] = useState(false);
@@ -140,7 +143,7 @@ export function OverviewView(props: {
     { id: 'sort', label: 'Sort your stacks', done: sorted, text: 'Pick how hands-off each one is, in the inbox below.' },
     { id: 'alerts', label: 'Alerts', done: alertSet, text: 'Add Discord, ntfy, Gotify or another channel so a stuck job reaches you.' },
     { id: 'agent', label: 'Agent', done: metrics.providerReady, text: 'The agent does nothing until an enabled provider has its key set (see Agents).' },
-  ];
+  ].filter((st) => !machine || st.id !== 'agent'); // agents run on the main Quietus only
   const showStrip = settings !== null && steps.some((st) => !st.done);
 
   return (
@@ -181,7 +184,7 @@ export function OverviewView(props: {
       {/* Unassigned inbox */}
       {showStrip && (
         <section aria-label="Getting started" className="rounded-lg border border-border bg-card p-4">
-          <h2 className="text-sm font-semibold tracking-tight">Getting started: 3 steps</h2>
+          <h2 className="text-sm font-semibold tracking-tight">Getting started: {steps.length} steps</h2>
           <ol className="mt-3 grid gap-3 md:grid-cols-3">
             {steps.map((st, i) => (
               <li key={st.id} className="flex flex-col gap-2 rounded-md border border-border/70 px-3 py-2.5 text-xs">
@@ -502,7 +505,7 @@ export function OverviewView(props: {
                 <div className="text-xs font-medium">Skipped ({skipped.length})</div>
                 {skipped.map((k) => (
                   <SkippedUpdateRow key={`${k.stack}/${k.skip.update.serviceName}/${k.skip.update.newTag}`} skip={k.skip} stackName={k.stack}>
-                    <Button size="sm" variant="outline" className="h-6 px-2 text-[0.75rem]" aria-label={`Open ${k.stack}`} onClick={() => { window.location.hash = `#/stacks/${encodeURIComponent(k.stack)}`; }}>
+                    <Button size="sm" variant="outline" className="h-6 px-2 text-[0.75rem]" aria-label={`Open ${k.stack}`} onClick={() => { window.location.hash = stackHash(machine, k.stack); }}>
                       Open
                     </Button>
                   </SkippedUpdateRow>

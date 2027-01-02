@@ -3,7 +3,8 @@ import { AlertTriangle, Info } from 'lucide-react';
 import type { QueueItem } from '@shared/types';
 import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { useApi, useMachine } from '@/lib/machine';
+import { stackHash, toHash } from '@/lib/route';
 import { confirmAction } from '@/lib/confirm';
 import type { Need } from '@/lib/needs-you';
 import { cn } from '@/lib/utils';
@@ -24,16 +25,18 @@ function whyNot(err: unknown): string {
 
 /** One line: what is wrong, why, and the button. A press that did not help says why, on the line itself. */
 function NeedRow(props: { need: Need; press?: Press; onPress: (p: Pick<Press, 'busy' | 'failed'>) => void; onRefresh: () => Promise<void>; onSuggest: () => Promise<void> }) {
+  const api = useApi();
+  const machine = useMachine();
   const { need: n, onPress, onRefresh, onSuggest } = props;
   const busy = props.press?.busy ?? false;
   const failed = props.press?.failed ?? null;
-  const open = (stack: string) => { window.location.hash = `#/stacks/${encodeURIComponent(stack)}`; };
+  const open = (stack: string) => { window.location.hash = stackHash(machine, stack); };
 
   async function press() {
     const a = n.act;
     if (a.do === 'open') return open(a.stack);
     if (a.do === 'settings') {
-      window.location.hash = '#/settings';
+      window.location.hash = toHash({ machine: machine?.id ?? null, view: 'settings', stack: null, tab: 'policy' });
       return;
     }
     if (a.do === 'clear-hold' && !(await confirmAction({ title: `Start ${a.stack} again?`, description: 'Quietus stopped it because putting the old version back failed. Look at the app first if you have not.', confirmLabel: 'Start it again', tone: 'warn' }))) return;
@@ -73,7 +76,7 @@ function NeedRow(props: { need: Need; press?: Press; onPress: (p: Pick<Press, 'b
         <Icon className={cn('mt-0.5 h-4 w-4 shrink-0', n.tone === 'danger' ? 'text-danger' : n.tone === 'warn' ? 'text-warn' : 'text-info')} aria-hidden />
         <div className="min-w-0 text-sm">
           <p className="break-words text-foreground">
-            {n.stack && <a href={`#/stacks/${encodeURIComponent(n.stack)}`} className="font-semibold underline-offset-2 hover:underline">{n.stack}</a>}
+            {n.stack && <a href={stackHash(machine, n.stack)} className="font-semibold underline-offset-2 hover:underline">{n.stack}</a>}
             {n.stack && ': '}
             {n.says}
           </p>

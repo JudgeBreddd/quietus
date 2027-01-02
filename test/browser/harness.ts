@@ -2,10 +2,10 @@
 // built client, driven by playwright-core in the cached Chromium. Only ever run in the dev space, at level `browser`.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Server } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { serve } from '@hono/node-server';
+import { createAdaptorServer } from '@hono/node-server';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright-core';
 import { cachedChromium } from '../../scripts/chromium-path.mjs';
 import type { SandboxRunner } from '../../src/server/agent-session.js';
@@ -18,6 +18,11 @@ import { RehearsalRunner } from '../../src/server/rehearsal/runner.js';
 import { RehearsalStore } from '../../src/server/rehearsal/store.js';
 import { RecipeStore } from '../../src/server/rehearsal/recipe.js';
 import type { DockerApi } from '../../src/server/docker.js';
+import { door } from '../../src/server/link/door.js';
+import { joinKey, LinkHelper } from '../../src/server/link/helper.js';
+import { MachineStore } from '../../src/server/link/machines.js';
+import { LinkMain } from '../../src/server/link/main.js';
+import type { MachineLevel } from '../../src/shared/machine-levels.js';
 import { IdempotencyCache, OperationLockManager } from '../../src/server/locks.js';
 import { HealthMonitor } from '../../src/server/monitor.js';
 import { WorkQueueWorker } from '../../src/server/queue.js';
@@ -65,7 +70,19 @@ export interface Seeded {
   briefing: { answer: (stdout: string) => void };
   /** A session cookie for the admin, so a test can start logged in. */
   sessionToken: string;
+  /** The machines of a main one. */
+  link: LinkMain;
+  /** The app itself, to run it as a helper. */
+  fetch: (req: Request) => Response | Promise<Response>;
   close(): Promise<void>;
+}
+
+/** What one seeded app is, when a test names its own. */
+export interface SeedApp {
+  name: string;
+  image: string;
+  state?: 'running' | 'exited';
+  update?: { newTag: string; semverDiff: 'patch' | 'minor' | 'major' };
 }
 
 /** The names of the 36 seeded stacks: stack-00 is Quietus itself, 01-02 are loose exited containers, odd ones are stateful. */
@@ -76,6 +93,10 @@ export interface StartOptions {
   firstRun?: boolean;
   /** Overrides on the fake Docker (the harness gives every call the UI makes a quiet answer). */
   docker?: Partial<DockerApi>;
+  /** It works for a main one (see `joinTo`). */
+  helper?: boolean;
+  /** These apps, each with an update level, instead of the 36. */
+  apps?: SeedApp[];
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
@@ -142,25 +163,27 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
   });
   const pushed: string[] = [];
   const push = { fetch: async (url: string | URL | Request) => (pushed.push(String(url)), new Response(null, { status: 201 })), sleep: async () => undefined };
-  const app = createApp({ push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, briefingSandbox, clientDist: buildClient() });
+  const link = new LinkMain(new MachineStore(db.sqlite), dir);
+  const app = createApp({ ...(opts.helper ? { helper: true } : { link }), push, cfg, db, docker, backups, updater, events, locks, idempotency, worker, monitor, rehearsalRunner, briefingSandbox, clientDist: buildClient() });
 
   let sessionToken = '';
   if (!opts.firstRun) {
     db.createAdminUserIfEmpty(ADMIN.username, await hashPassword(ADMIN.password));
     sessionToken = db.createSession(ADMIN.username);
-    reported = seed(db, stacksDir);
+    reported = opts.apps ? seedApps(db, stacksDir, opts.apps) : seed(db, stacksDir);
   }
 
   const requests: string[] = [];
-  const server = serve({
+  const screen = createAdaptorServer({
     fetch: (req: Request) => {
       requests.push(new URL(req.url).pathname);
       return app.app.fetch(req);
     },
-    port: 0,
-    hostname: '127.0.0.1',
   });
-  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  // Shared with the link, as index.ts does it.
+  const server = screen as Server;
+  link.joining = door(server, link.take).joining;
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     url,
@@ -172,12 +195,52 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     pushed,
     briefing,
     sessionToken,
+    link,
+    fetch: (req) => app.app.fetch(req),
     close: async () => {
-      if ('closeAllConnections' in server) server.closeAllConnections();
+      link.close();
+      if ('closeAllConnections' in screen) screen.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+/** Connects a second Quietus (`startServer({ helper: true })`) to this one over the real link. `leave` cuts it, as a machine that goes off does. */
+export async function joinTo(main: Seeded, helper: Seeded, name: string, level: MachineLevel = 'everything'): Promise<{ id: string; leave: () => void; back: () => Promise<void> }> {
+  await main.link.setAddresses([new URL(main.url).host]);
+  const { id, key } = await main.link.add(name, level);
+  const parsed = joinKey({ QUIETUS_JOIN: key }, helper.dir);
+  if (!parsed) throw new Error('no key');
+  let end: LinkHelper;
+  const back = async () => {
+    end = new LinkHelper({ key: parsed, dataDir: helper.dir, version: '0.4.0', fetch: helper.fetch });
+    void end.dial();
+    for (let i = 0; main.link.list().find((m) => m.id === id)?.state !== 'connected'; i++) {
+      if (i > 200) throw new Error(`${name} never connected`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await back();
+  return { id, leave: () => end.close(), back };
+}
+
+function seedApps(db: QuietusDB, stacksDir: string, apps: SeedApp[]) {
+  const containers = apps.map((a) => {
+    const dirOf = path.join(stacksDir, a.name);
+    fs.mkdirSync(dirOf, { recursive: true });
+    const composeFile = path.join(dirOf, 'docker-compose.yml');
+    fs.writeFileSync(composeFile, `services:\n  ${a.name}:\n    image: ${a.image}\n`);
+    const state = a.state ?? 'running';
+    return makeContainer({ name: a.name, stackName: a.name, serviceName: a.name, image: a.image, currentTag: a.image.split(':')[1] ?? 'latest', state, health: state === 'running' ? 'healthy' : 'none', exitCode: state === 'running' ? null : 1, composeFile });
+  });
+  db.upsertDiscoveredContainers(containers, containers.map((c) => ({ name: c.stackName, composeFile: c.composeFile as string })));
+  for (const a of apps)
+    db.updateStack(a.name, {
+      tier: 'auto-minor',
+      ...(a.update ? { pendingUpdate: { serviceName: a.name, containerName: a.name, currentTag: a.image.split(':')[1] ?? 'latest', watcher: 'wud', detectedAt: new Date().toISOString(), ...a.update } } : {}),
+    });
+  return containers;
 }
 
 /** 36 stacks (mixed stateful and stateless, Quietus itself, two loose exited containers), one escalated queue item, one pending update, one backup. */

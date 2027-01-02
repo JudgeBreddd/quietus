@@ -6,7 +6,7 @@ import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { formatRelative } from '@/lib/utils';
 import { heldBadge, imageLines, latestFor, notRehearsedWhy, pendingHoldText, pollStep, recipeHoldText, rehearsalBadge, rehearseRequest, type RecipeView, type RehearsalRowView } from '@/lib/rehearsal';
 import { RecipeSteps } from '@/components/recipe-approval';
@@ -15,6 +15,7 @@ import type { PendingUpdate } from '@shared/types';
 const POLL_MS = 3000;
 
 export function RehearsalControls({ stack, pending, disabled }: { stack: string; pending: Pick<PendingUpdate, 'serviceName' | 'digest' | 'recipeHold' | 'heldReason'>; disabled?: boolean }) {
+  const api = useApi();
   const held = recipeHoldText(pending.recipeHold);
   // The row's hold line: the recipe hold, or a registry pending update's reason (C03, same badge).
   const holdLine = pendingHoldText(pending);

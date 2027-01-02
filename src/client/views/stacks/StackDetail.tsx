@@ -27,7 +27,8 @@ import { BriefingNote } from '@/components/briefing';
 import { SkippedUpdateRow } from '@/components/skipped-update';
 import { RehearsalControls } from '@/components/rehearsal-controls';
 import { tierNote, waitsForApproval } from '@/lib/rehearsal';
-import { api, type UpdateOptions } from '@/lib/api';
+import type { UpdateOptions } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction, promptText } from '@/lib/confirm';
 import { activeSkips, lastSkip, skippedVersion } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
@@ -99,6 +100,7 @@ export function StackDetail(props: {
   tab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
 }) {
+  const api = useApi();
   const { stack: selected, reloadKey, busy, busyLabel, setBusy, status, setStatusMsg, setStatusError, onRefresh, fleetStats, usedHostPorts, suggestedPort, findNextFreePort, updatingStack, runUpdate, onDirtyChange } = props;
   const drawerTab = props.tab;
   const [customTagInput, setCustomTagInput] = useState('');

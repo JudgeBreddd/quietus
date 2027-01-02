@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Eye } from 'lucide-react';
 import type { QuietusSettings, SetupCheck } from '@shared/types';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 
 /** U02: the startup check, read when it is shown and again on "Check again". `heading`: the level that follows the page around it. */
 export function SetupCheckList({ heading: Heading }: { heading: 'h2' | 'h3' }) {
+  const api = useApi();
   const [checks, setChecks] = useState<SetupCheck[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);

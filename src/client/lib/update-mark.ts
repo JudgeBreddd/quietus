@@ -1,4 +1,4 @@
-import type { PendingUpdate, StackRecord, UpdateMark } from '@shared/types';
+import type { UpdateMark } from '@shared/types';
 
 /** 0.3.1: the label of a waiting update, in the words and colour of the lists. What it is, the server says (`mark`). */
 export const MARKS: Record<UpdateMark['kind'], { label: string; variant: 'warning' | 'info' | 'secondary' }> = {
@@ -6,14 +6,7 @@ export const MARKS: Record<UpdateMark['kind'], { label: string; variant: 'warnin
   choice: { label: 'Your choice', variant: 'info' },
   itself: { label: 'Installs by itself', variant: 'secondary' },
 };
-const ORDER: UpdateMark['kind'][] = ['major', 'choice', 'itself'];
-
-/** The waiting updates of an app, the biggest first; equal ones keep their order. */
-export function bySize(s: Pick<StackRecord, 'pendingUpdate' | 'pendingUpdates'>): PendingUpdate[] {
-  const all = s.pendingUpdates ?? (s.pendingUpdate ? [s.pendingUpdate] : []);
-  const rank = (p: PendingUpdate): number => ORDER.indexOf(p.mark?.kind ?? 'choice');
-  return [...all].sort((a, b) => rank(a) - rank(b));
-}
+export { bySize } from '@shared/stack-status';
 
 /** The line under the label: when it goes in, for one that goes in without a click. */
 export function markWhen(m: UpdateMark | undefined): string | null {

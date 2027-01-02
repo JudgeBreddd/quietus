@@ -30,6 +30,7 @@ import { ComposeNotStartedError, type ComposeTarget, ForeignVolumesRefusedError,
 import type { RuntimeConfig } from './config.js';
 import { loginFolderMissing, pendingFor, QuietusDB, SECRET_SETTINGS } from './db.js';
 import { helperGate, linkLevel } from './levels.js';
+import { Fleet, fleetRoutes } from './link/fleet.js';
 import type { LinkMain } from './link/main.js';
 import { machineRoutes, passRoutes } from './link/routes.js';
 import { ALERT_CHANNELS } from '../shared/alert-channels.js';
@@ -425,6 +426,8 @@ export function createApp(deps: AppDeps) {
 
   uiApi.use('*', logActions(db, '/api', (c) => String(c.get('user'))));
   if (deps.link) uiApi.route('/', machineRoutes(deps.link));
+  const fleet = deps.link && new Fleet(deps.link, db.sqlite, () => ({ stacks: stacksForUi(), queue: db.listQueue(100) }), () => events.broadcast('machines', { at: Date.now() }));
+  if (fleet) uiApi.route('/', fleetRoutes(fleet));
 
   /**
    * C02: the typed stack name, from the `X-Confirm-Name` header (any route, DELETE included) or the JSON body's
@@ -2677,5 +2680,5 @@ export function createApp(deps: AppDeps) {
 
   /** Every registered handler and middleware (method ALL = `.use`), straight from Hono. */
   const routes = (): Array<{ method: string; path: string }> => app.routes.map((r) => ({ method: r.method, path: r.path }));
-  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, loginThrottle, moves, moveScheduler };
+  return { app, routes, refreshStatsCache, syncWudFromApi, checkFloatingTags, briefings, agentSessions, recipes, loginThrottle, moves, moveScheduler, fleet };
 }

@@ -1,6 +1,6 @@
 import type { AlertChannelId } from '@shared/alert-channels';
 import type { PushState, PushSwitch } from '@shared/push';
-import type { ImportPreview, LoginResponse, MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '@shared/api';
+import type { FleetResponse, ImportPreview, LoginResponse, MachinesResponse, MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '@shared/api';
 import type {
   BackupRecord,
   ComposeTemplate,
@@ -33,7 +33,7 @@ export interface UpdateOptions {
 }
 
 /** C02: what a 409 confirm-name names: the protected stack and the guard action (src/server/guard.ts). */
-export type ConfirmNameRequest = { stack: string; action: string; step?: number; of?: number };
+export type ConfirmNameRequest = { stack: string; action: string; step?: number; of?: number; /** The id of another machine, when the stack is there. */ machine?: string };
 let askConfirmName: ((req: ConfirmNameRequest) => Promise<string | null>) | null = null;
 /** ConfirmNameDialog registers itself here; returns the unregister function. */
 export function setConfirmNameAsker(fn: (req: ConfirmNameRequest) => Promise<string | null>): () => void {
@@ -62,7 +62,13 @@ interface PushCalls {
   look: [{ what: string }, { ok: true }];
 }
 
-async function apiFetch<T>(url: string, init?: RequestInit, asked: ReadonlySet<string> = new Set()): Promise<T> {
+/** Where the calls for a machine go: null is this Quietus itself. */
+export const apiRoot = (machine: string | null): string => (machine ? `/api/m/${machine}` : '/api');
+/** `machine-off` and the like: a short code, with the sentence for the owner beside it. */
+const CODE = /^[a-z]+(-[a-z]+)+$/;
+
+async function request<T>(machine: string | null, path: string, init?: RequestInit, asked: ReadonlySet<string> = new Set()): Promise<T> {
+  const url = apiRoot(machine) + path.slice('/api'.length);
   const headers = new Headers(init?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const res = await fetch(url, { ...init, credentials: 'include', headers });
@@ -72,22 +78,22 @@ async function apiFetch<T>(url: string, init?: RequestInit, asked: ReadonlySet<s
     sessionEnded?.();
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; volumes?: string[]; stack?: string; action?: string; step?: number; of?: number; needsApproval?: boolean; recipeId?: string; status?: { message?: string } };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string; code?: string; volumes?: string[]; stack?: string; action?: string; step?: number; of?: number; needsApproval?: boolean; recipeId?: string; status?: { message?: string } };
     // C02: a protected stack needs its name typed; one dialog for every route, then the same request with the name
     // in the X-Confirm-Name header (never the URL: URLs land in proxy and browser logs). Asked once per stack: an
     // image several protected stacks use asks for each, and the header carries every typed name, comma-separated.
     if (res.status === 409 && body.code === 'confirm-name' && body.stack && askConfirmName && !asked.has(body.stack)) {
-      const typed = await askConfirmName({ stack: body.stack, action: body.action ?? '', ...(body.step && body.of ? { step: body.step, of: body.of } : {}) });
+      const typed = await askConfirmName({ stack: body.stack, action: body.action ?? '', ...(body.step && body.of ? { step: body.step, of: body.of } : {}), ...(machine ? { machine } : {}) });
       if (typed !== null) {
         const before = headers.get('X-Confirm-Name');
         headers.set('X-Confirm-Name', before ? `${before},${typed}` : typed);
-        return apiFetch<T>(url, { ...init, headers }, new Set([...asked, body.stack]));
+        return request<T>(machine, path, { ...init, headers }, new Set([...asked, body.stack]));
       }
       throw Object.assign(new Error('Cancelled: the protected stack\'s name was not typed.'), { code: body.code });
     }
     // `code` names a refusal the UI can act on (e.g. 'foreign-volumes': ask, then resend confirmVolumes: volumes).
     // C04 UI review P1-1: needsApproval and recipeId say which recipe the approval screen must show (a 409 of the click).
-    throw Object.assign(new Error(body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
+    throw Object.assign(new Error((body.error && CODE.test(body.error) && body.message) || body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
   }
   return res.json() as Promise<T>;
 }
@@ -100,7 +106,7 @@ function inWords<T>(call: Promise<T>, words: string): Promise<T> {
   });
 }
 
-export const api = {
+const calls = (apiFetch: <T>(path: string, init?: RequestInit) => Promise<T>) => ({
   me: () => apiFetch<MeResponse>('/api/auth/me'),
   setup: (username: string, password: string) =>
     inWords(
@@ -344,4 +350,19 @@ export const api = {
   cancelRehearsal: (stack: string, id: string) =>
     apiFetch<{ id: string; cancelling: boolean }>('/api/stacks/' + encodeURIComponent(stack) + '/rehearsals/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
   revokeOperatorKey: (id: string) => apiFetch<{ ok: boolean }>(`/api/operator-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
-};
+  machines: () => apiFetch<MachinesResponse>('/api/machines'),
+  fleet: () => apiFetch<FleetResponse>('/api/machines/apps'),
+});
+
+export type Api = ReturnType<typeof calls>;
+const made = new Map<string | null, Api>();
+/** The calls of one machine, always the same object. Each is tied to its machine, so work that began on one can never end on another. */
+export function apiFor(machine: string | null): Api {
+  const known = made.get(machine);
+  if (known) return known;
+  const fresh = calls((path, init) => request(machine, path, init));
+  made.set(machine, fresh);
+  return fresh;
+}
+/** This Quietus itself: who is signed in, this browser's alerts, the list of machines. A screen about apps uses useApi(). */
+export const api = apiFor(null);

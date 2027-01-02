@@ -40,6 +40,8 @@ export interface BackgroundDeps {
   moveTick: () => Promise<unknown>;
   /** 0.3.0: the look a day after a move, and undo copies past their time. */
   moveDaily: () => Promise<unknown>;
+  /** A main Quietus only: asks each connected machine for its apps, so that what is shown of one that goes off is fresh. */
+  machineTick?: () => Promise<unknown>;
 }
 
 /**
@@ -110,6 +112,8 @@ export async function startBackground(d: BackgroundDeps, off: boolean): Promise<
   setInterval(() => moved(d.moveTick()), d.windowTickMs ?? 15 * 60_000);
   setInterval(() => moved(d.moveDaily()), 60 * 60_000);
   setInterval(() => void d.briefingTick().catch((e: Error) => console.warn(`[quietus] update briefing: ${e.message}`)), 60 * 60_000);
+  const { machineTick } = d;
+  if (machineTick) setInterval(() => void machineTick().catch((e: Error) => console.warn(`[quietus] machines: ${e.message}`)), 60_000);
   // U05: the weekly digest, when it is switched on and due.
   setInterval(() => void digestTick(d.db).catch((e: Error) => console.warn(`[quietus] weekly summary: ${e.message}`)), 60 * 60_000);
 }

@@ -5,7 +5,7 @@ import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input, Textarea } from '@/components/inputs';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 
 /** Bulk Compose Label Macro Modal */
@@ -18,6 +18,7 @@ export function LabelMacroDialog(props: {
   setBusy: (busy: boolean) => void;
   onRefresh: () => Promise<void>;
 }) {
+  const api = useApi();
   const { open: macroOpen, onOpenChange: setMacroOpen, stacks, stackDetectedLabels, busy, setBusy, onRefresh } = props;
   const [savedMacros, setSavedMacros] = useState<LabelMacro[]>([]);
   const [macroName, setMacroName] = useState('');

@@ -165,7 +165,7 @@ export function usePush(signedIn: boolean, route: Route, stacks: StackRecord[], 
     const tapped = (e: MessageEvent<{ quietusOpen?: unknown } | null>) => {
       const stack = e.data?.quietusOpen;
       // As a link would: a stack with unsaved edits is asked about first.
-      if (typeof stack === 'string') location.hash = toHash({ view: 'stacks', stack, tab: 'policy' });
+      if (typeof stack === 'string') location.hash = toHash({ machine: null, view: 'stacks', stack, tab: 'policy' });
     };
     navigator.serviceWorker.addEventListener('message', tapped);
     return () => navigator.serviceWorker.removeEventListener('message', tapped);
@@ -182,7 +182,8 @@ export function usePush(signedIn: boolean, route: Route, stacks: StackRecord[], 
   }, [signedIn, waits]);
 
   // Said again whenever the data changes: what raised an alert also wakes this page, so a look comes after it.
-  const shows = route.view === 'stacks' ? route.stack : route.view === 'overview' || route.view === 'queue' ? '*' : null;
+  // Alerts here are about this Quietus's own apps: a look at another machine's is no look at them.
+  const shows = route.machine ? null : route.view === 'stacks' ? route.stack : route.view === 'overview' || route.view === 'queue' ? '*' : null;
   useEffect(() => {
     if (!signedIn || !shows) return;
     const look = () => {

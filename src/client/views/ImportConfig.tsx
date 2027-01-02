@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { ImportPreview } from '@shared/api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 
 /** The words Settings and Agents show beside each setting; a key this list does not know is shown as it is. */
 const LABELS: Record<string, string> = {
@@ -59,6 +59,7 @@ const short = (v: unknown): string => {
 
 /** X13: pick an exported config file; the server says what it would change; nothing is written until Apply. */
 export function ImportConfig() {
+  const api = useApi();
   const input = useRef<HTMLInputElement>(null);
   const [doc, setDoc] = useState<unknown>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);

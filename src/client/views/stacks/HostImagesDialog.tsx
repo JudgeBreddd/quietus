@@ -4,12 +4,13 @@ import type { HostImageInfo, HostImageStatus } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
-import { api } from '@/lib/api';
+import { useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 import { formatBytes } from '@/lib/utils';
 
 /** Host-Wide Images Manager Modal */
 export function HostImagesDialog(props: { open: boolean; onOpenChange: (open: boolean) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
+  const api = useApi();
   const { open: hostImagesOpen, onOpenChange: setHostImagesOpen, busy, setBusy } = props;
   const [hostImages, setHostImages] = useState<HostImageInfo[]>([]);
   const [hostImageFilter, setHostImageFilter] = useState<'all' | HostImageStatus>('dangling');

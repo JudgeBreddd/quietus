@@ -32,6 +32,8 @@ export class LinkMain {
   private readonly pushed = new Map<string, number[]>();
   /** Set by index.ts: who is at the door and not let in yet. */
   joining: Pick<Strangers, 'release'> | null = null;
+  /** Set by app.ts: a machine came or went. */
+  changed: (id: string) => void = () => undefined;
 
   constructor(
     readonly store: MachineStore,
@@ -105,9 +107,11 @@ export class LinkMain {
       this.live.delete(id);
       this.store.seen(id);
       this.seldom.say(id, `${name} is off`, COMINGS);
+      this.changed(id);
     });
     watch(session, this.times.ping, this.times.dead);
     this.seldom.say(id, `${name} is connected, version ${row.version || 'unknown'}`, COMINGS);
+    this.changed(id);
     if (JSON.stringify(this.stateOf(row)) !== told) void this.tell(id);
   }
 
