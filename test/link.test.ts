@@ -15,6 +15,7 @@ import { identity } from '../src/server/link/identity.js';
 import { KEY_HOURS, MachineStore } from '../src/server/link/machines.js';
 import { LinkMain, TIMES } from '../src/server/link/main.js';
 import { type Hello, newSecret, readKey, readLine, STATE_PATH, writeKey, writeLine } from '../src/server/link/wire.js';
+import type { DockerApi } from '../src/server/docker.js';
 import type { MachinesResponse } from '../src/shared/api.js';
 import type { MachineLevel } from '../src/shared/machine-levels.js';
 import { tmpDir } from './helpers/tmp.js';
@@ -38,8 +39,8 @@ function logged(t: TestContext): string[] {
 }
 
 /** A main Quietus on a real port, with its owner signed in. */
-async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; limits?: DoorLimits; http?: { headersTimeout: number; requestTimeout: number; connectionsCheckingInterval: number }; times?: { answer: number; ping: number; dead: number } } = {}) {
-  const whole = wholeApp(t, {}, '', 'app', opts.times);
+async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; limits?: DoorLimits; http?: { headersTimeout: number; requestTimeout: number; connectionsCheckingInterval: number }; times?: Partial<typeof TIMES> } = {}) {
+  const whole = wholeApp(t, {}, '', 'app', { ...TIMES, ...opts.times });
   opts.before?.(whole.dir);
   whole.db.createAdminUserIfEmpty('owner', 'x');
   const cookie = `quietus_session=${whole.db.createSession('owner')}`;
@@ -84,15 +85,15 @@ async function mainOne(t: TestContext, opts: { before?: (dir: string) => void; l
 }
 
 /** A helper with a real app, or with `fetch` as its app. */
-function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string; ping?: [number, number] } = {}) {
-  const whole = o.fetch ? null : wholeApp(t, { helper: true }, '', o.stack);
+function helperOn(t: TestContext, key: string, o: { dataDir?: string; fetch?: HelperDeps['fetch']; stack?: string; ping?: [number, number]; docker?: Partial<DockerApi> } = {}) {
+  const whole = o.fetch ? null : wholeApp(t, { helper: true }, '', o.stack, undefined, o.docker);
   const dataDir = o.dataDir ?? whole?.dir ?? tmpDir(t, 'quietus-helper-');
   const parsed = joinKey({ QUIETUS_JOIN: key }, dataDir);
   assert.ok(parsed);
-  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), ...(o.ping ? { ping: o.ping } : {}) });
+  const helper = new LinkHelper({ key: parsed, dataDir, version: '0.4.0', fetch: o.fetch ?? ((r) => whole!.built.app.fetch(r)), changed: () => whole?.events.broadcast('state', {}), ...(o.ping ? { ping: o.ping } : {}) });
   t.after(() => helper.close());
   void helper.dial();
-  return { helper, dataDir, db: whole?.db };
+  return { helper, dataDir, db: whole?.db, whole };
 }
 
 const hello = (key: string, lasting = newSecret()): Hello => {
@@ -646,5 +647,150 @@ describe('the shared port', () => {
     });
     assert.match(answer, /^HTTP\/1\.1 400/);
     assert.ok(!fs.existsSync(path.join(m.dir, 'link')), 'no certificate is made either');
+  });
+});
+
+describe('removing a machine and its helper', () => {
+  const place = { container: 'quietus', dataFolder: '/srv/quietus/data' };
+  const quick = { leave: 1_500, gone: 300 };
+
+  /** A main one and a connected helper whose Docker answers `start`. */
+  async function two(t: TestContext, start: DockerApi['startOwnRemoval'], level: MachineLevel = 'everything', times = quick) {
+    const m = await mainOne(t, { times });
+    const { id, key } = await m.add('attic', level);
+    const h = helperOn(t, key, { docker: { startOwnRemoval: start, ownPlace: async () => place } });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const leave = async () => {
+      const res = await m.ask('POST', `/api/machines/${id}/leave`, { container: 'somebody-else', id: 'f'.repeat(64) });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    return { m, id, h, leave };
+  }
+
+  it('the helper says it started, its link ends, and only then is it forgotten', async (t) => {
+    let listed: boolean | undefined;
+    const { m, id, h, leave } = await two(t, async () => {
+      listed = (await m.stateOf(id)) === 'connected';
+      setTimeout(() => h.helper.close(), 200);
+      return place;
+    });
+    const res = await leave();
+    assert.deepEqual([res.status, res.body, listed], [200, place, true]);
+    assert.deepEqual((await m.list()).machines, []);
+    assert.deepEqual(h.whole!.docker.calls.filter((c) => c.method === 'startOwnRemoval').map((c) => c.args.map((a) => typeof a)), [['number']], 'nothing from the request reaches it');
+  });
+
+  it('a helper that says it started and stays is not forgotten, and the answer says so', async (t) => {
+    const { m, id, leave } = await two(t, async () => place);
+    const res = await leave();
+    assert.equal(res.status, 502);
+    assert.match(String(res.body.message), /still there.*stays in the list/);
+    assert.equal(await m.stateOf(id), 'connected');
+  });
+
+  it('a link that only breaks off and comes back is not a removal', async (t) => {
+    const { m, id, leave } = await two(t, async () => {
+      setTimeout(() => m.link.close(), 100);
+      return place;
+      // Longer than a helper waits before it dials again (about a second).
+    }, 'everything', { leave: 4_000, gone: 2_500 });
+    assert.equal((await leave()).status, 502);
+    assert.equal(await m.stateOf(id), 'connected');
+  });
+
+  it('a link that is away for 6 seconds and comes back is not a removal either, with the real time it must stay away', async (t) => {
+    const m = await mainOne(t, { times: { leave: 12_000 } });
+    const { id, key } = await m.add('attic');
+    const dataDir = tmpDir(t, 'quietus-helper-');
+    let again: NodeJS.Timeout | undefined;
+    t.after(() => clearTimeout(again));
+    const first: ReturnType<typeof helperOn> = helperOn(t, key, {
+      dataDir,
+      fetch: (r) => {
+        // The main one also asks for the apps of a machine that joins.
+        if (r.method !== 'POST') return Response.json({});
+        setTimeout(() => first.helper.close(), 100);
+        again = setTimeout(() => helperOn(t, key, { dataDir, fetch: () => Response.json({}) }), 6_000);
+        return Response.json(place);
+      },
+    });
+    await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+    const res = await m.ask('POST', `/api/machines/${id}/leave`);
+    assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [502, 'helper-still-there']);
+    assert.equal(await m.stateOf(id), 'connected');
+  });
+
+  it('a page that is open for a helper hears that its level changed, and nothing when it did not', async (t) => {
+    const { m, id } = await two(t, async () => place);
+    const stop = new AbortController();
+    t.after(() => stop.abort());
+    const res = await m.ask('GET', `/api/m/${id}/events`, undefined, {}, stop.signal);
+    let got = '';
+    const reader = res.body!.getReader();
+    void (async () => {
+      for (let b = await reader.read(); !b.done; b = await reader.read()) got += Buffer.from(b.value).toString('utf8');
+    })().catch(() => undefined);
+    await until('the line is open', () => got !== '' || res.ok);
+    await m.ask('PUT', '/api/machines/addresses', { addresses: [`127.0.0.1:${m.port}`] });
+    await wait(300);
+    assert.doesNotMatch(got, /event: state/);
+    assert.equal((await m.ask('PATCH', `/api/machines/${id}`, { level: 'watch' })).status, 200);
+    await until('the state event', () => /event: state/.test(got), 3_000);
+  });
+
+  it('a helper that cannot start it says why, stays in the list and works on', async (t) => {
+    const { m, id, h, leave } = await two(t, async () => {
+      throw new Error('it reaches Docker by another way than a mounted socket');
+    });
+    const res = await leave();
+    assert.equal(res.status, 409);
+    assert.match(String(res.body.message), /could not start its removal: it reaches Docker/);
+    assert.equal(await m.stateOf(id), 'connected');
+    assert.equal(h.whole!.locks.paused(), false);
+  });
+
+  it('is refused below "Everything", and nothing starts', async (t) => {
+    const { m, id, h, leave } = await two(t, async () => place, 'everyday');
+    assert.equal((await leave()).body.error, 'machine-level');
+    assert.equal(await m.stateOf(id), 'connected');
+    assert.ok(!h.whole!.docker.called().includes('startOwnRemoval'));
+  });
+
+  it('a machine that is off is not asked, and stays in the list', async (t) => {
+    const { m, id, h, leave } = await two(t, async () => place);
+    h.helper.close();
+    await until('it is off', async () => (await m.stateOf(id)) === 'off');
+    const res = await leave();
+    assert.deepEqual([res.status, res.body.error], [502, 'machine-off']);
+    assert.equal((await m.list()).machines.length, 1);
+    assert.equal((await m.ask('POST', `/api/machines/${'0'.repeat(32)}/leave`)).status, 404);
+  });
+
+  it('what a helper answers is only passed on in the shape this version knows, also when it then goes', async (t) => {
+    for (const say of [{ container: 'a; reboot', dataFolder: '/x' }, { container: 'a' }, 'x'.repeat(70_000)]) {
+      const m = await mainOne(t, { times: quick });
+      const { id, key } = await m.add('attic');
+      const h: ReturnType<typeof helperOn> = helperOn(t, key, { fetch: () => (setTimeout(() => h.helper.close(), 200), Response.json(say)) });
+      await until('it joins', async () => (await m.stateOf(id)) === 'connected');
+      const res = await m.ask('POST', `/api/machines/${id}/leave`);
+      assert.equal(res.status, 502);
+      assert.doesNotMatch(await res.text(), /reboot|xxx/);
+      assert.equal((await m.list()).machines.length, 1);
+    }
+  });
+
+  it('a new machine with the name of a removed one is another machine', async (t) => {
+    const m = await mainOne(t);
+    const old = await m.add('attic');
+    helperOn(t, old.key);
+    await until('the first joins', async () => (await m.stateOf(old.id)) === 'connected');
+    assert.equal((await m.ask('DELETE', `/api/machines/${old.id}`)).status, 200);
+    const fresh = await m.add('attic');
+    const second = helperOn(t, fresh.key);
+    await until('the second joins', async () => (await m.stateOf(fresh.id)) === 'connected');
+    for (const [method, url] of [['GET', `/api/m/${old.id}/stacks`], ['POST', `/api/m/${old.id}/stacks/app/backup`], ['PATCH', `/api/machines/${old.id}`], ['POST', `/api/machines/${old.id}/leave`], ['DELETE', `/api/machines/${old.id}`]] as const)
+      assert.equal((await m.ask(method, url, method === 'GET' ? undefined : {})).status, 404, url);
+    assert.equal(await m.stateOf(fresh.id), 'connected');
+    assert.deepEqual(second.whole!.docker.calls, []);
   });
 });

@@ -32,6 +32,7 @@ import { loginFolderMissing, pendingFor, QuietusDB, SECRET_SETTINGS } from './db
 import { helperGate, linkLevel } from './levels.js';
 import { Fleet, fleetRoutes } from './link/fleet.js';
 import type { LinkMain } from './link/main.js';
+import { ownRoutes } from './link/own.js';
 import { machineRoutes, passRoutes } from './link/routes.js';
 import { ALERT_CHANNELS } from '../shared/alert-channels.js';
 import { pingHeartbeat } from './monitor.js';
@@ -426,6 +427,7 @@ export function createApp(deps: AppDeps) {
 
   uiApi.use('*', logActions(db, '/api', (c) => String(c.get('user'))));
   if (deps.link) uiApi.route('/', machineRoutes(deps.link));
+  if (deps.helper) uiApi.route('/', ownRoutes({ docker, locks, backups }));
   const fleet = deps.link && new Fleet(deps.link, db.sqlite, () => ({ stacks: stacksForUi(), queue: db.listQueue(100) }), () => events.broadcast('machines', { at: Date.now() }));
   if (fleet) uiApi.route('/', fleetRoutes(fleet));
 
@@ -2376,7 +2378,7 @@ export function createApp(deps: AppDeps) {
 
   // U02: read again on every open, so a fixed mount or a downloaded image shows at once.
   uiApi.get('/setup-check', async (c) => {
-    const body: SetupCheckResponse = { checks: await setupChecks({ db, docker, stacksDir: cfg.stacksDir, backupsDir: cfg.backupsDir, freeBytes: backups.freeBytes }) };
+    const body: SetupCheckResponse = { checks: await setupChecks({ db, docker, stacksDir: cfg.stacksDir, backupsDir: cfg.backupsDir, freeBytes: backups.freeBytes, agents: !deps.helper }) };
     return c.json(body);
   });
 
@@ -2655,6 +2657,7 @@ export function createApp(deps: AppDeps) {
     getStack: (n) => db.getStack(n) ?? undefined,
     listStacks: () => db.listStacks(),
     settings: () => db.getSettings(),
+    agents: !deps.helper,
     providers: agentsFor,
     digest: (image) => remoteDigest(parseImageRef(image)),
     moved: (row) => {

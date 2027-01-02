@@ -161,7 +161,7 @@ describe('U02: the startup check', () => {
       listImages: async () => [{ id: 'sha256:1', repoTags: [image], sizeBytes: 1, createdAt: new Date(0).toISOString() }],
       ...broken.docker,
     });
-    const checks = await setupChecks({ db, docker, stacksDir: broken.stacksDir ?? dir, backupsDir: broken.backupsDir?.(dir) ?? path.join(dir, 'backups'), freeBytes: () => broken.free ?? 50 * 1024 ** 3 });
+    const checks = await setupChecks({ db, docker, stacksDir: broken.stacksDir ?? dir, backupsDir: broken.backupsDir?.(dir) ?? path.join(dir, 'backups'), freeBytes: () => broken.free ?? 50 * 1024 ** 3, agents: true });
     return { dir, checks, bad: checks.filter((c) => !c.ok) };
   }
 

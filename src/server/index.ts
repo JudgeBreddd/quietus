@@ -122,7 +122,7 @@ if (join) {
   // For Docker's health check, and only from inside the container.
   serve({ fetch: app.fetch, port: cfg.port, hostname: '127.0.0.1' });
   const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
-  void new LinkHelper({ key: join, dataDir: cfg.dataDir, version, fetch: app.fetch }).dial();
+  void new LinkHelper({ key: join, dataDir: cfg.dataDir, version, fetch: app.fetch, changed: () => events.broadcast('state', { at: Date.now() }) }).dial();
 } else if (link) {
   // Without it the other machines show as off; this one's own work goes on.
   if (link.store.list().length) await link.open().catch((e: unknown) => console.error(`[quietus] link: no other machine can connect: ${e instanceof Error ? e.message : String(e)}`));

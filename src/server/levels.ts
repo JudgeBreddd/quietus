@@ -42,6 +42,7 @@ export const ROUTE_LEVELS: Readonly<Record<string, MachineLevel | 'never'>> = {
   'GET /api/watchers/url-secret-refused': 'watch',
   'GET /api/watchers/detected': 'watch',
   'GET /api/events': 'watch',
+  'GET /api/helper': 'watch',
   // They only look again at what Docker already says.
   'POST /api/stats/refresh': 'watch',
   'POST /api/stacks/sync': 'watch',
@@ -103,6 +104,8 @@ export const ROUTE_LEVELS: Readonly<Record<string, MachineLevel | 'never'>> = {
   'GET /api/config/export': 'everything',
   'POST /api/config/import/preview': 'everything',
   'POST /api/config/import': 'everything',
+  // It removes the helper's own container; the apps stay.
+  'POST /api/helper/leave': 'everything',
 
   'GET /api/operator-keys': 'never',
   'POST /api/operator-keys': 'never',

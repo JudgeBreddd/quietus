@@ -53,6 +53,8 @@ export interface WaitFacts {
   /** Why a protected app may not move yet, or null. */
   backupNot: string | null;
   link: string | null;
+  /** False on a helper: agents run on the main Quietus only, so a job for one waits. */
+  agents: boolean;
 }
 
 const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -95,7 +97,7 @@ export function waitOf(s: StackRecord, p: PendingUpdate, f: WaitFacts): UpdateWa
     const why = s.tier !== 'auto-minor' ? 'The app is protected: Quietus updates it only when you say so.' : p.semverDiff === 'unknown' ? 'Nothing says how big the step is, and the app is protected.' : 'It is a big step, and the app is protected.';
     return wait(why, 'You press Update now and type its name.', true);
   }
-  if (f.decision === 'queue-agent') return wait(p.newTag === p.currentTag ? `A new build of ${p.newTag} is out, and that name does not say what changed.` : p.semverDiff === 'unknown' ? 'The version name does not say how big the step is.' : s.tier === 'agent-only' ? 'An agent does the updates of this app.' : 'It is a big step for this update level.', 'The agent finishes its job, or you press Update now.', true);
+  if (f.decision === 'queue-agent') return wait(p.newTag === p.currentTag ? `A new build of ${p.newTag} is out, and that name does not say what changed.` : p.semverDiff === 'unknown' ? 'The version name does not say how big the step is.' : s.tier === 'agent-only' ? 'An agent does the updates of this app.' : 'It is a big step for this update level.', f.agents ? 'The agent finishes its job, or you press Update now.' : 'You press Update now. Agents do not run on this machine yet.', true);
   if (f.watchOnly) return wait('Quietus only watches.', 'You switch acting on in Settings.');
   if (f.closedWindow) return wait(`It runs in its update window (${f.closedWindow}).`, 'The window opens.');
   return null;

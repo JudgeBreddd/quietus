@@ -74,6 +74,8 @@ export interface Seeded {
   link: LinkMain;
   /** The app itself, to run it as a helper. */
   fetch: (req: Request) => Response | Promise<Response>;
+  /** What index.ts gives a helper's link: a state event to its open pages. */
+  changed: () => void;
   close(): Promise<void>;
 }
 
@@ -197,6 +199,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Seeded> {
     sessionToken,
     link,
     fetch: (req) => app.app.fetch(req),
+    changed: () => events.broadcast('state', { at: Date.now() }),
     close: async () => {
       link.close();
       if ('closeAllConnections' in screen) screen.closeAllConnections();
@@ -214,7 +217,7 @@ export async function joinTo(main: Seeded, helper: Seeded, name: string, level: 
   if (!parsed) throw new Error('no key');
   let end: LinkHelper;
   const back = async () => {
-    end = new LinkHelper({ key: parsed, dataDir: helper.dir, version: '0.4.0', fetch: helper.fetch });
+    end = new LinkHelper({ key: parsed, dataDir: helper.dir, version: '0.4.0', fetch: helper.fetch, changed: helper.changed });
     void end.dial();
     for (let i = 0; main.link.list().find((m) => m.id === id)?.state !== 'connected'; i++) {
       if (i > 200) throw new Error(`${name} never connected`);

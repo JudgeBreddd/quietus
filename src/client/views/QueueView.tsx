@@ -9,11 +9,12 @@ import { Dialog, DialogContent } from '@/components/dialog';
 import { DismissAllEscalated, EscalatedItem } from '@/components/escalated-item';
 import { InfoTip } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
-import { useApi } from '@/lib/machine';
+import { NO_AGENTS, useAgents, useApi } from '@/lib/machine';
 import { actorLabel, copyText, formatRelative } from '@/lib/utils';
 
 export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[]; onRefresh: () => Promise<void> }) {
   const api = useApi();
+  const agents = useAgents();
   const { queue, workLogs, onRefresh } = props;
   const [filterActor, setFilterActor] = useState<string>('all');
   const [filterOutcome, setFilterOutcome] = useState<string>('all');
@@ -52,7 +53,7 @@ export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[];
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Queue & Work Log</h1>
         <p className="text-sm text-muted-foreground">
-          Quietus owns the live queue; sandboxed agents drain one item at a time and append plain-English work logs.
+          {agents ? 'Quietus owns the live queue; sandboxed agents drain one item at a time and append plain-English work logs.' : `What Quietus did on this machine. ${NO_AGENTS} A job for one waits here; cancel it, or do it yourself on the app's page.`}
         </p>
       </div>
 
@@ -61,7 +62,7 @@ export function QueueView(props: { queue: QueueItem[]; workLogs: WorkLogEntry[];
           <CardHeader className="flex flex-row items-start justify-between gap-2">
             <div>
               <CardTitle>Needs you ({escalated.length})</CardTitle>
-              <CardDescription>The agent gave up on these. Retry queues the same job again; ✕ dismisses it and keeps the work log.</CardDescription>
+              <CardDescription>The agent gave up on these. {agents && 'Retry queues the same job again; '}✕ dismisses it and keeps the work log.</CardDescription>
             </div>
             <DismissAllEscalated count={escalated.length} onRefresh={onRefresh} />
           </CardHeader>

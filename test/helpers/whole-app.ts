@@ -5,6 +5,7 @@ import { createApp } from '../../src/server/app.js';
 import { BackupManager } from '../../src/server/backups.js';
 import type { RuntimeConfig } from '../../src/server/config.js';
 import { QuietusDB } from '../../src/server/db.js';
+import type { DockerApi } from '../../src/server/docker.js';
 import { MachineStore } from '../../src/server/link/machines.js';
 import { LinkMain } from '../../src/server/link/main.js';
 import { IdempotencyCache, OperationLockManager } from '../../src/server/locks.js';
@@ -20,7 +21,7 @@ import { tmpDir } from './tmp.js';
  * One whole Quietus with a stack (`app` unless named), over a Docker that only answers a ping: any other call is recorded and throws.
  * As a main one it has its link (`link`), as a helper none.
  */
-export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHeader = '', stackName = 'app', times?: ConstructorParameters<typeof LinkMain>[2]) {
+export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHeader = '', stackName = 'app', times?: ConstructorParameters<typeof LinkMain>[2], answers: Partial<DockerApi> = {}) {
   const dir = tmpDir(t, 'quietus-whole-');
   const stacksDir = path.join(dir, 'stacks');
   fs.mkdirSync(path.join(stacksDir, stackName), { recursive: true });
@@ -30,7 +31,7 @@ export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHea
   const db = new QuietusDB(cfg.dbPath, trustProxyHeader);
   db.upsertDiscoveredContainers([makeContainer({ name: `${stackName}-web`, stackName, serviceName: 'web', composeFile })]);
   db.updateSettings({ operatorApiEnabled: true });
-  const docker = new FakeDocker({ ping: async () => true });
+  const docker = new FakeDocker({ ping: async () => true, ...answers });
   const backups = new BackupManager(db, docker, cfg.backupsDir);
   const locks = new OperationLockManager();
   const updater = new StackUpdater(db, docker, backups, stacksDir, undefined, locks);
@@ -42,5 +43,5 @@ export function wholeApp(t: TestContext, as: { helper?: boolean }, trustProxyHea
   fs.writeFileSync(path.join(clientDist, 'index.html'), 'the screen');
   const link = new LinkMain(new MachineStore(db.sqlite), dir, times);
   const built = createApp({ cfg, db, docker, backups, updater, events, locks, idempotency: new IdempotencyCache(), worker, monitor, clientDist, ...(as.helper ? { helper: true } : { link }) });
-  return { dir, db, docker, built, events, link };
+  return { dir, db, docker, built, events, link, locks, backups };
 }

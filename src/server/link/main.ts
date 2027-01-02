@@ -3,6 +3,7 @@ import type net from 'node:net';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebStream } from 'node:stream/web';
+import { setTimeout as wait } from 'node:timers/promises';
 import tls from 'node:tls';
 import type { MachineLevel, MachineView } from '../../shared/machine-levels.js';
 import type { Strangers } from './door.js';
@@ -17,8 +18,11 @@ const ANSWER_HEADERS = ['retry-after', 'cache-control'];
 /** What a helper sends is data, never a page: anything else is offered as a file. */
 const ANSWER_TYPES = ['application/json', 'text/plain', 'text/event-stream'];
 const ACK_MS = 3_000;
-/** How long a read may wait for the first word of its answer, and when a link that stopped answering is given up. */
-export const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS };
+/**
+ * How long a read may wait for the first word of its answer, and when a link that stopped answering is given up. How long a
+ * helper that said it goes may take, and how long its link must stay away before it counts as gone.
+ */
+export const TIMES = { answer: 30_000, ping: PING_MS, dead: PING_DEAD_MS, leave: 45_000, gone: 15_000 };
 /** Lines a minute about one machine coming and going. */
 const COMINGS = 6;
 
@@ -147,13 +151,27 @@ export class LinkMain {
     return writeKey({ a: this.store.addresses(), m: id, s: once, f: fingerprint });
   }
 
+  /** Forgets a machine. Nothing happens there, except that its helper is not let in any more. */
   remove(id: string): void {
     this.store.remove(id);
     this.live.get(id)?.destroy();
+    this.changed(id);
+  }
+
+  /** True once the link of a helper that removes itself is gone and stays away. A helper that only lost it dials again after about a second,
+   * and then after up to 30, so one that is away longer than `gone` while its removal failed is taken for gone as well. */
+  async left(id: string): Promise<boolean> {
+    const end = Date.now() + this.times.leave;
+    for (let since = 0; Date.now() < end; await wait(100)) {
+      if (this.live.has(id)) since = 0;
+      else if (Date.now() - (since ||= Date.now()) >= this.times.gone) return true;
+    }
+    return false;
   }
 
   async change(id: string, patch: { name?: string; level?: MachineLevel }): Promise<void> {
     this.store.change(id, patch);
+    this.changed(id);
     if (patch.level !== undefined) await this.tell(id);
   }
 
