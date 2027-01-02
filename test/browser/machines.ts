@@ -173,6 +173,25 @@ for (const w of WIDTHS) {
       }
     });
 
+    it('a machine removed while its page is open: nothing of it stays to be pressed, or a press would reach this Quietus', async () => {
+      const spare = await startServer({ helper: true, apps: [{ name: 'shop', image: 'nginx:1.27.3' }], docker: quiet });
+      const joined = await joinTo(main, spare, 'spare');
+      const { page, context, errors } = await openPage(browser, main, w);
+      try {
+        await page.goto(`${main.url}/#/m/${joined.id}/stacks/shop`);
+        await page.getByRole('heading', { name: 'shop on spare' }).waitFor();
+        main.link.remove(joined.id);
+        await page.waitForFunction((id) => !document.querySelector(`option[value="${id}"]`) || document.body.textContent?.includes('Unknown machine'), joined.id);
+        await page.getByText('This machine is not in the list any more.').waitFor({ timeout: 5_000 });
+        assert.equal(await page.getByRole('heading', { name: /^shop/ }).count(), 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        joined.leave();
+        await context.close();
+        await spare.close();
+      }
+    });
+
     it('a link to a machine that was removed says so', async () => {
       const { page, context } = await openPage(browser, main, w);
       try {

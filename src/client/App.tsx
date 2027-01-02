@@ -357,8 +357,9 @@ export function App() {
 
   // The list of all machines has no app pages of its own, and agents run on this Quietus only.
   const shownNav = tab === 'machines' ? nav.filter((n) => ['agents', 'settings', 'docs'].includes(n.id)) : at ? nav.filter((n) => n.id !== 'agents') : nav;
-  const ready = load === 'ready' && dataOf === at;
   const gone = at !== null && load !== 'loading' && !machine;
+  // A machine that left the list takes its pages along: without it useApi() is this Quietus, and a press would land here.
+  const ready = load === 'ready' && dataOf === at && !gone;
 
   return (
     <TooltipProvider>
@@ -447,7 +448,7 @@ export function App() {
           {/* A new machine is a new page: nothing typed, opened or under way on one is carried to another. */}
           <div key={at ?? 'here'} className="mx-auto max-w-[1600px]">
             {machine && <MachineBanner machine={machine} />}
-            {(load === 'loading' || (load === 'ready' && !ready)) && (
+            {(load === 'loading' || (load === 'ready' && !ready && !gone)) && (
               <div role="status" data-testid="loading-skeleton" className="space-y-4">
                 <span className="sr-only">Loading…</span>
                 <div className="h-8 w-48 animate-pulse rounded bg-foreground/15" />
@@ -459,7 +460,7 @@ export function App() {
                 <div className="h-64 animate-pulse rounded-lg bg-foreground/15" />
               </div>
             )}
-            {load === 'error' && gone && <LoadError className="max-w-md" message="This machine is not in the list any more. It may have been removed, or the link is wrong." onRetry={() => go({ machine: null, view: 'machines' })} action="All machines" />}
+            {gone && <LoadError className="max-w-md" message="This machine is not in the list any more. It may have been removed, or the link is wrong." onRetry={() => go({ machine: null, view: 'machines' })} action="All machines" />}
             {load === 'error' && machine && machine.state !== 'connected' && <MachineAway machine={machine} news={news.any} />}
             {load === 'error' && !gone && (!machine || machine.state === 'connected') && (
               <LoadError className="max-w-md" message="Could not load. Quietus did not answer, or answered with an error. Nothing was changed." onRetry={() => void loadFirst()} />
