@@ -1,5 +1,5 @@
 import type { ApiAccessTier, StackRecord, UpdateTier } from '@shared/types';
-import { detectStackStatefulness, suggestedTierId } from './shared';
+import { detectStackStatefulness, suggestedTierId, TIER_FEEDBACK } from './shared';
 
 /** 0.3.0: the plain name and one line for each choice on the stack page. The raw word stays beside it: compose labels and the API use it. */
 export const TIER_INFO: Record<UpdateTier, { name: string; does: string }> = {
@@ -9,6 +9,17 @@ export const TIER_INFO: Record<UpdateTier, { name: string; does: string }> = {
   pinned: { name: 'Never update', does: 'New versions are not installed.' },
   unassigned: { name: 'Only watch', does: 'Quietus shows how it is doing and changes nothing.' },
 };
+
+/** The same where no agent runs: what would go to one waits for the owner. */
+const ALONE: Partial<Record<UpdateTier, { does: string; saved: string }>> = {
+  'auto-minor': {
+    does: 'Small updates by itself, with a backup. The big ones wait for you.',
+    saved: 'Saved as auto-minor: Quietus will auto-update patches/minors (with backup + rollback). Majors and updates it cannot classify (a tag such as latest, which names no version) wait for you.',
+  },
+  'agent-only': { does: 'Agents do not run on this machine yet, so every update waits for you.', saved: 'Saved as agent-only: no agent runs on this machine yet, so every update waits for you.' },
+};
+export const tierInfo = (tier: UpdateTier, agents: boolean) => ({ ...TIER_INFO[tier], ...(agents ? {} : ALONE[tier] && { does: ALONE[tier].does }) });
+export const tierSaved = (tier: UpdateTier, agents: boolean): string => (agents ? undefined : ALONE[tier]?.saved) ?? TIER_FEEDBACK[tier];
 
 export const TAG_INFO: Record<string, { name: string; does: string }> = {
   protected: { name: 'Protected', does: 'Every risky button asks for the name first, and no agent may change it.' },
@@ -27,8 +38,8 @@ export const LEVEL_INFO: Record<ApiAccessTier, { name: string; does: string }> =
 };
 
 /** The marked choice, and why. */
-export function suggestedTier(s: StackRecord): { tier: UpdateTier; why: string } {
-  const tier = suggestedTierId(s);
+export function suggestedTier(s: StackRecord, agents: boolean): { tier: UpdateTier; why: string } {
+  const tier = suggestedTierId(s, agents);
   if (tier === 'agent-only') return { tier, why: 'it has a database, so someone should read the release notes first' };
   return { tier, why: detectStackStatefulness(s).label === 'Stateless' ? 'it keeps no data here, and small updates rarely break anything' : 'it keeps data, and small updates come with a backup' };
 }

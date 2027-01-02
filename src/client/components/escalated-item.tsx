@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { QueueItem } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
-import { useApi, useMachine } from '@/lib/machine';
+import { NO_AGENTS, useAgents, useApi, useMachine } from '@/lib/machine';
 import { stackHash } from '@/lib/route';
 import { confirmAction } from '@/lib/confirm';
 import { formatRelative } from '@/lib/utils';
@@ -15,6 +15,7 @@ import { formatRelative } from '@/lib/utils';
 export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise<void> }) {
   const api = useApi();
   const machine = useMachine();
+  const agents = useAgents();
   const { item: q, onRefresh } = props;
   const [busy, setBusy] = useState<'retry' | 'dismiss' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,10 +53,12 @@ export function EscalatedItem(props: { item: QueueItem; onRefresh: () => Promise
       <p className="text-muted-foreground">{q.summary}</p>
       {q.lastError && <p className="text-danger">{q.lastError}</p>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void act('retry')}>
-          {busy === 'retry' ? 'Retrying...' : 'Retry'}
-        </Button>
-        <span className="self-center text-muted-foreground">Retry: the agent tries again, on your AI plan. Dismiss: you leave it; the work log keeps it.</span>
+        {agents && (
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void act('retry')}>
+            {busy === 'retry' ? 'Retrying...' : 'Retry'}
+          </Button>
+        )}
+        <span className="self-center text-muted-foreground">{agents ? 'Retry: the agent tries again, on your AI plan.' : NO_AGENTS} Dismiss: you leave it; the work log keeps it.</span>
       </div>
       {error && (
         <p role="alert" className="text-danger">

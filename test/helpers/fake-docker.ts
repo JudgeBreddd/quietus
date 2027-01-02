@@ -160,6 +160,9 @@ export class FakeDocker implements DockerApi {
   };
   /** The host check (C05 round 5 P2-2); a test that reaches it without an override fails, as any unanswered call does. */
   resolveOnHost: DockerApi['resolveOnHost'] = (...a) => this.run('resolveOnHost', a);
+  /** What a helper knows of its own container; a test that reaches them says so. */
+  ownPlace: DockerApi['ownPlace'] = (...a) => this.run('ownPlace', a);
+  startOwnRemoval: DockerApi['startOwnRemoval'] = (...a) => this.run('startOwnRemoval', a);
   /** Without an override: null, the daemon did not say (only a read-only `/` is then let past the restore's neighbour check). */
   dockerRootDir: DockerApi['dockerRootDir'] = (...a) => {
     if (this.overrides.dockerRootDir) return this.run('dockerRootDir', a);

@@ -3,14 +3,15 @@ import type { ApiAccessTier, BackupSchedule, StackRecord, UpdateTier } from '@sh
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/dialog';
 import { Input } from '@/components/inputs';
-import { useApi } from '@/lib/machine';
+import { useAgents, useApi } from '@/lib/machine';
 import { confirmAction } from '@/lib/confirm';
 import { LEVEL_INFO, TAG_INFO, TIER_INFO } from './choices';
-import { API_TIERS, BACKUP_SCHEDULES, COMMON_TAGS, detectStackStatefulness, TIERS } from './shared';
+import { API_TIERS, BACKUP_SCHEDULES, COMMON_TAGS, detectStackStatefulness, tiersFor } from './shared';
 
 /** Bulk Policy Modal */
 export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: boolean) => void; stacks: StackRecord[]; onRefresh: () => Promise<void> }) {
   const api = useApi();
+  const agents = useAgents();
   const { open: bulkOpen, onOpenChange: setBulkOpen, stacks, onRefresh } = props;
   const [bulkSelected, setBulkSelected] = useState<string[]>([]);
   const [bulkTier, setBulkTier] = useState<UpdateTier | ''>('');
@@ -92,13 +93,14 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
                 onChange={(e) => setBulkTier(e.target.value as UpdateTier | '')}
               >
                 <option value="">(unchanged)</option>
-                {TIERS.map((t) => (
+                {tiersFor(agents).map((t) => (
                   <option key={t} value={t}>
                     {TIER_INFO[t].name} ({t})
                   </option>
                 ))}
               </select>
             </div>
+            {agents && (
             <div className="space-y-1">
               <label htmlFor="bulk-api-tier" className="font-medium text-foreground">What an agent may do</label>
               <select
@@ -115,6 +117,7 @@ export function BulkPolicyDialog(props: { open: boolean; onOpenChange: (open: bo
                 ))}
               </select>
             </div>
+            )}
             <div className="space-y-1">
               <label htmlFor="bulk-schedule" className="font-medium text-foreground">Scheduled Backup</label>
               <select

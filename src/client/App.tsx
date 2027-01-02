@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, BookOpen, Bot, Eye, EyeOff, Layers, ListTodo, LogOut, Palette, Settings } from 'lucide-react';
 import type { MachineView } from '@shared/machine-levels';
-import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, StackRecord, ThemeId, UpdateTier, WorkLogEntry } from '@shared/types';
+import type { BackupRecord, OverviewMetrics, QueueItem, QuietusSettings, SettingsPatch, StackRecord, ThemeId, UpdateTier, WorkLogEntry } from '@shared/types';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { ConfirmNameDialog } from '@/components/confirm-name-dialog';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { TooltipProvider } from '@/components/info-tip';
 import { Input } from '@/components/inputs';
 import { api, apiFor, apiRoot, setSessionEndedHandler } from '@/lib/api';
-import { MachineContext } from '@/lib/machine';
+import { ApiContext, MachineContext, MachinesContext } from '@/lib/machine';
 import { forgetPush, turnOff, usePush } from '@/lib/push';
 import { useRoute, type View } from '@/lib/route';
 import { AgentsView } from '@/views/AgentsView';
@@ -59,8 +59,8 @@ export function App() {
   const machine = machines.find((m) => m.id === at) ?? null;
   /** The machine the data below is of; undefined before the first. */
   const [dataOf, setDataOf] = useState<string | null | undefined>(undefined);
-  /** Counts what the server said changed: the list of all machines asks again, and a live connection is made anew. */
-  const [news, setNews] = useState({ any: 0, machines: 0 });
+  /** Counts what the server said changed (the list of all machines asks again), and how often a refused live line was made anew. */
+  const [news, setNews] = useState({ any: 0, line: 0 });
   /** With other machines, the first page is the list of them all, unless the address asked for a place. */
   const landing = useRef(['', '#', '#/'].includes(window.location.hash));
   const [theme, setTheme] = useState<ThemeId>('sisyphus');
@@ -197,30 +197,37 @@ export function App() {
     return () => setSessionEndedHandler(null);
   }, [clearSession]);
 
-  // What changed, live. This Quietus's own line also says which machines come and go, so it stays open on another one's page.
+  // What changed, live, over one connection: a browser allows six to one address, for all its tabs together. This Quietus's own
+  // line also says which machines come and go. The line of another machine ends when that one goes off, is removed or gets a
+  // new key, and that is when the list is asked again; while it is away this Quietus's own line says when it is back.
+  const there = at !== null && machine?.state === 'connected';
   useEffect(() => {
     if (!auth.authenticated) return;
-    const line = (machineId: string | null) => {
-      const es = new EventSource(`${apiRoot(machineId)}/events`, { withCredentials: true });
-      const handler = () => {
-        setNews((n) => ({ ...n, any: n.any + 1 }));
-        if (machineId === at) void refreshAll().catch(() => undefined); // a 401 is handled in one place (lib/api.ts); other failures show on the next action
-      };
-      for (const e of ['state', 'queue', 'worklog']) es.addEventListener(e, handler);
-      return es;
+    const es = new EventSource(`${apiRoot(there ? at : null)}/events`, { withCredentials: true });
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const list = () => void loadMachines().catch(() => undefined);
+    const handler = () => {
+      setNews((n) => ({ ...n, any: n.any + 1 }));
+      if (!there && at !== null) return;
+      if (there) list();
+      void refreshAll().catch(() => undefined); // a 401 is handled in one place (lib/api.ts); other failures show on the next action
     };
-    const own = line(null);
-    own.addEventListener('machines', () => {
-      setNews((n) => ({ any: n.any + 1, machines: n.machines + 1 }));
-      void loadMachines().catch(() => undefined);
+    for (const e of ['state', 'queue', 'worklog']) es.addEventListener(e, handler);
+    es.addEventListener('machines', () => {
+      setNews((n) => ({ ...n, any: n.any + 1 }));
+      list();
     });
-    const there = at === null ? null : line(at);
+    if (there)
+      es.addEventListener('error', () => {
+        list();
+        // Refused, the browser does not try again by itself.
+        if (es.readyState === EventSource.CLOSED) again = setTimeout(() => setNews((n) => ({ ...n, line: n.line + 1 })), 3_000);
+      });
     return () => {
-      own.close();
-      there?.close();
+      clearTimeout(again);
+      es.close();
     };
-    // A browser gives up on a live line that is refused, as one to a machine that is off is: both are made anew when machines change.
-  }, [auth.authenticated, refreshAll, loadMachines, at, at === null ? 0 : news.machines]);
+  }, [auth.authenticated, refreshAll, loadMachines, at, there, news.line]);
 
   // The machine on screen came back: its page is loaded, or brought up to date.
   const state = machine?.state;
@@ -246,7 +253,7 @@ export function App() {
     }
   }
 
-  async function handleSaveSettings(patch: Partial<QuietusSettings>) {
+  async function handleSaveSettings(patch: SettingsPatch) {
     const res = await here.updateSettings(patch);
     if (nowAt.current !== at) return;
     setSettings(res.settings);
@@ -358,7 +365,7 @@ export function App() {
   // The list of all machines has no app pages of its own, and agents run on this Quietus only.
   const shownNav = tab === 'machines' ? nav.filter((n) => ['agents', 'settings', 'docs'].includes(n.id)) : at ? nav.filter((n) => n.id !== 'agents') : nav;
   const gone = at !== null && load !== 'loading' && !machine;
-  // A machine that left the list takes its pages along: without it useApi() is this Quietus, and a press would land here.
+  // A machine that left the list takes its pages along.
   const ready = load === 'ready' && dataOf === at && !gone;
 
   return (
@@ -444,6 +451,8 @@ export function App() {
         </aside>
 
         <main className="flex-1 overflow-auto p-5 lg:p-8">
+          <MachinesContext.Provider value={machines}>
+          <ApiContext.Provider value={here}>
           <MachineContext.Provider value={machine}>
           {/* A new machine is a new page: nothing typed, opened or under way on one is carried to another. */}
           <div key={at ?? 'here'} className="mx-auto max-w-[1600px]">
@@ -488,6 +497,8 @@ export function App() {
             {tab === 'docs' && <DocsView />}
           </div>
           </MachineContext.Provider>
+          </ApiContext.Provider>
+          </MachinesContext.Provider>
         </main>
       </div>
     </TooltipProvider>

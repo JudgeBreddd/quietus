@@ -43,7 +43,7 @@ describe('the screen of another machine', () => {
   it('only what belongs to this Quietus uses its own API by name; every other screen asks for its machine', () => {
     const root = path.join(process.cwd(), 'src/client');
     const own = (fs.readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && /import \{[^}]*\bapi\b[^}]*\} from '@\/lib\/api'/.test(fs.readFileSync(path.join(root, f), 'utf8')));
-    assert.deepEqual(own.sort(), ['App.tsx', 'lib/push.ts', 'views/MachinesView.tsx']);
+    assert.deepEqual(own.sort(), ['App.tsx', 'lib/push.ts', 'views/MachineForms.tsx', 'views/MachinesView.tsx']);
   });
 
   it('the machine is part of the address, and one that is not an id is none', () => {

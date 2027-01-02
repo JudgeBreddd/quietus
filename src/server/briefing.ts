@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import type { Briefing, PendingUpdate, StackRecord } from '../shared/types.js';
+import type { Briefing, PendingUpdate, ProviderEntry, StackRecord } from '../shared/types.js';
 import { redactComposeYamlSecrets } from './agent-api.js';
-import { type SandboxRunner, usableProviders } from './agent-session.js';
+import type { SandboxRunner } from './agent-session.js';
 import { readComposeFile, resolveStackComposePath } from './compose.js';
 import { databaseHold } from './database-guard.js';
 import { pendingFor, type QuietusDB } from './db.js';
@@ -146,6 +146,8 @@ export class Briefings {
       db: QuietusDB;
       docker: DockerApi;
       stacksDir: string;
+      /** The agents that can run on this machine now (usableProviders). None on a helper. */
+      providers: () => ProviderEntry[];
       apiBaseUrl: string;
       /** Why no agent may start now (a queue job or a rehearsal runs), or null. */
       busy: () => string | null;
@@ -166,7 +168,7 @@ export class Briefings {
     const pending = pendingFor(stack, service);
     if (!stack || !pending) return { error: `No update of ${service} is waiting.` };
     if (this.running) return { error: `A briefing on ${this.running.stack} is running. Try again when it has finished.` };
-    if (!usableProviders(db.getSettings()).length) return { error: 'No AI agent is switched on. Set one up under Agents first.' };
+    if (!this.deps.providers().length) return { error: 'No AI agent is switched on. Set one up under Agents first.' };
     // Two agents refreshing one login at the same time can sign each other out, so a briefing waits for its turn.
     // ponytail: checked at the start only; a queue job that starts during a briefing is not held up by it.
     const busy = this.deps.busy();
@@ -272,7 +274,7 @@ export class Briefings {
     const run = this.deps.runSandbox ?? runInEphemeralSandbox;
     const base = { ...this.base(p, by), releases: releases.length };
     let why = 'No AI agent could run.';
-    for (const provider of usableProviders(settings)) {
+    for (const provider of this.deps.providers()) {
       // The token opens nothing: no router knows it.
       const res = await run({ settings, provider, stack, apiBaseUrl: this.deps.apiBaseUrl, agentToken: randomBytes(32).toString('hex'), timeoutMs: BRIEFING_TIMEOUT_MS, item });
       const answer = parseBriefing(res.stdout);

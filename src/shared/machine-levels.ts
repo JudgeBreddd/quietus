@@ -25,6 +25,13 @@ export interface MachineView {
   state: 'connected' | 'off' | 'waiting' | 'key-expired';
 }
 
+/** Where a helper's own container and data are, as it read them from Docker. */
+export interface HelperPlace {
+  container: string;
+  /** The folder on that machine with the helper's database, or the name of its volume. */
+  dataFolder: string;
+}
+
 /** One app of a machine, cut down to what the list of all machines shows. */
 export interface MachineApp {
   name: string;

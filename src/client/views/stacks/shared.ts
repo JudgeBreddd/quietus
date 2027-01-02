@@ -14,18 +14,20 @@ export const BACKUP_SCHEDULES: Array<{ id: BackupSchedule; label: string }> = [
 
 /**
  * 0.2.2: what the owner can do with a waiting update. `agent`: the policy sends it to the agent. `now`: Quietus can install
- * it on a click; never a new major of a database, whose data has to move. `move`: Quietus moves that data itself (0.3.0).
+ * it on a click; never a new major of a database, whose data has to move. `move`: Quietus moves that data itself (0.3.0). `agents`: whether any run for this machine.
  */
-export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold' | 'move'>): { agent: boolean; now: boolean; routed: boolean; move: boolean } {
+export function updateChoices(stack: StackRecord, p: Pick<PendingUpdate, 'semverDiff' | 'databaseHold' | 'move'>, agents = true): { agent: boolean; now: boolean; routed: boolean; move: boolean } {
   if (p.move) return { agent: false, now: false, routed: false, move: true };
   const routed =
     stack.tier === 'agent-only' ||
     (p.semverDiff === 'major' && stack.tier !== 'auto-all') ||
     (p.databaseHold === 'major' && stack.tier !== 'unassigned' && stack.tier !== 'pinned');
-  return { agent: routed && !isProtected(stack), now: p.databaseHold !== 'major', routed, move: false };
+  return { agent: agents && routed && !isProtected(stack), now: p.databaseHold !== 'major', routed, move: false };
 }
 
 export const TIERS: UpdateTier[] = ['unassigned', 'auto-all', 'auto-minor', 'agent-only', 'pinned'];
+/** The levels to offer. Where no agent runs, its level is left out, unless an app is on it already (`used`). */
+export const tiersFor = (agents: boolean, used: UpdateTier[] = []): UpdateTier[] => (agents || used.includes('agent-only') ? TIERS : TIERS.filter((t) => t !== 'agent-only'));
 export const API_TIERS: ApiAccessTier[] = ['L0', 'L1', 'L2', 'L3'];
 export const isProtected = (stack: StackRecord) => stack.tags.includes('protected');
 
@@ -70,9 +72,9 @@ export function detectStackStatefulness(stack: StackRecord): { label: string; su
   return { label: 'Stateless', suggestedTier: 'Suggested: auto-minor or auto-all (+ blue-green)', variant: 'outline' };
 }
 
-/** X10: the one tier the inbox suggests: a database waits for an agent, anything else updates on its own for minor versions. */
-export function suggestedTierId(stack: StackRecord): UpdateTier {
-  return stack.containers.some((c) => /postgres|pgvector|vectorchord|mysql|mariadb/i.test(c.image)) ? 'agent-only' : 'auto-minor';
+/** X10: the one tier the inbox suggests: a database waits for an agent, anything else updates on its own for minor versions, as does a database where no agent runs. */
+export function suggestedTierId(stack: StackRecord, agents: boolean): UpdateTier {
+  return agents && stack.containers.some((c) => /postgres|pgvector|vectorchord|mysql|mariadb/i.test(c.image)) ? 'agent-only' : 'auto-minor';
 }
 
 export function detectStackLabels(stack: StackRecord, rules: LabelRule[]): string[] {

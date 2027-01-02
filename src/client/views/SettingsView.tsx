@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { BackupBackend, DetectedWatcher, LabelRule, OperatorApiKeyRecord, OperatorApiScope, QuietusSettings, ThemeId, WatcherKind } from '@shared/types';
+import type { BackupBackend, DetectedWatcher, LabelRule, OperatorApiKeyRecord, OperatorApiScope, QuietusSettings, SettingsPatch, ThemeId, WatcherKind } from '@shared/types';
 import { Badge } from '@/components/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,7 +8,8 @@ import { confirmActing, SetupCheckList } from '@/components/setup-check';
 import { Input, Switch, Textarea } from '@/components/inputs';
 import { confirmAction } from '@/lib/confirm';
 import { apiRoot } from '@/lib/api';
-import { useApi, useMachine } from '@/lib/machine';
+import { useAgents, useApi, useMachine } from '@/lib/machine';
+import { AddMachine } from '@/views/MachineForms';
 import { SavedTick, useSaved } from '@/lib/saved';
 import { AlertSettings } from './AlertSettings';
 import { PhoneAlerts } from './PhoneAlerts';
@@ -27,11 +28,12 @@ const THEMES: Array<{ id: ThemeId; label: string; desc: string }> = [
 
 export function SettingsView(props: {
   settings: QuietusSettings;
-  onSave: (patch: Partial<QuietusSettings>) => Promise<void>;
+  onSave: (patch: SettingsPatch) => Promise<void>;
 }) {
   const api = useApi();
   // What only makes sense here: the page's own look, this browser's alerts, keys and webhooks (a helper opens no port).
   const machine = useMachine();
+  const agents = useAgents();
   const { settings } = props;
   const { save: onSave, state: saved } = useSaved(props.onSave, settings);
   const [stopText, setStopText] = useState(() => (settings.ladderStopPatterns ?? []).join('\n'));
@@ -379,6 +381,7 @@ export function SettingsView(props: {
             <SavedTick state={saved} field="costlyRecipePolicy" />
             <p className="text-[0.75rem] text-muted-foreground">Protected stacks always wait.</p>
           </fieldset>
+          {agents && (
           <div className="flex items-start justify-between gap-3 rounded-md border border-border p-3">
             <div className="space-y-0.5">
               <div className="text-xs font-medium">Brief me before big updates</div>
@@ -390,6 +393,7 @@ export function SettingsView(props: {
             <Switch aria-label="Brief me before big updates" checked={settings.briefBigUpdates === true} onCheckedChange={(checked) => void onSave({ briefBigUpdates: checked })} />
             <SavedTick state={saved} field="briefBigUpdates" />
           </div>
+          )}
         </CardContent>
       </Card>
 
@@ -823,6 +827,16 @@ export function SettingsView(props: {
           <SavedTick state={saved} field="labelRules" />
         </CardContent>
       </Card>
+
+      {!machine && (
+      <Card data-testid="settings-machines">
+        <CardHeader>
+          <CardTitle>Other machines</CardTitle>
+          <CardDescription>This Quietus can look after the apps on your other Linux machines too. Each runs a small helper, and you see them all here.</CardDescription>
+        </CardHeader>
+        <CardContent><AddMachine /></CardContent>
+      </Card>
+      )}
 
       {/* Auth & Export */}
       <Card>

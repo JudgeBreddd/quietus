@@ -43,6 +43,8 @@ export interface HelperDeps {
   version: string;
   /** The app's own fetch (app.ts, made with `helper: true`). */
   fetch: (req: Request) => Response | Promise<Response>;
+  /** Tells the pages open for this machine that something changed. */
+  changed: () => void;
   /** How often the main one is asked for a sign of life, and after how long without one the link ends; only a test sets it. */
   ping?: [every: number, dead: number];
 }
@@ -209,8 +211,10 @@ export class LinkHelper {
       }
       const next = stateShape.parse(JSON.parse(text));
       if (!link) throw new Error('no link');
+      const level = link.level;
       Object.assign(link, next);
       this.learn(next);
+      if (level !== next.level) this.d.changed();
       res.writeHead(200).end();
     } catch {
       if (!res.headersSent) res.writeHead(400).end();

@@ -1,4 +1,5 @@
 import type { AlertChannelId } from '@shared/alert-channels';
+import type { HelperPlace, MachineLevel, MachineView } from '@shared/machine-levels';
 import type { PushState, PushSwitch } from '@shared/push';
 import type { FleetResponse, ImportPreview, LoginResponse, MachinesResponse, MeResponse, OverviewResponse, QueueResponse, SettingsResponse, SetupCheckResponse, StackFilesResponse, StackResponse, StacksResponse } from '@shared/api';
 import type {
@@ -13,6 +14,7 @@ import type {
   OrphanVolumeInfo,
   QueueItem,
   QuietusSettings,
+  SettingsPatch,
   StackImageInfo,
   StackRecord,
   ContainerWhy,
@@ -93,7 +95,7 @@ async function request<T>(machine: string | null, path: string, init?: RequestIn
     }
     // `code` names a refusal the UI can act on (e.g. 'foreign-volumes': ask, then resend confirmVolumes: volumes).
     // C04 UI review P1-1: needsApproval and recipeId say which recipe the approval screen must show (a 409 of the click).
-    throw Object.assign(new Error((body.error && CODE.test(body.error) && body.message) || body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code, volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
+    throw Object.assign(new Error((body.error && CODE.test(body.error) && body.message) || body.error || body.status?.message || `Request failed (${res.status})`), { code: body.code ?? (body.error && CODE.test(body.error) ? body.error : undefined), volumes: body.volumes, status: res.status, needsApproval: body.needsApproval, recipeId: body.recipeId });
   }
   return res.json() as Promise<T>;
 }
@@ -203,7 +205,7 @@ const calls = (apiFetch: <T>(path: string, init?: RequestInit) => Promise<T>) =>
   setupCheck: () => apiFetch<SetupCheckResponse>('/api/setup-check'),
   urlSecretRefused: () => apiFetch<{ at: string | null }>('/api/watchers/url-secret-refused'),
   detectedWatchers: () =>apiFetch<{ detected: DetectedWatcher[] }>('/api/watchers/detected'),
-  updateSettings: (patch: Partial<QuietusSettings>) =>
+  updateSettings: (patch: SettingsPatch) =>
     apiFetch<{ settings: QuietusSettings }>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -352,6 +354,14 @@ const calls = (apiFetch: <T>(path: string, init?: RequestInit) => Promise<T>) =>
   revokeOperatorKey: (id: string) => apiFetch<{ ok: boolean }>(`/api/operator-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   machines: () => apiFetch<MachinesResponse>('/api/machines'),
   fleet: () => apiFetch<FleetResponse>('/api/machines/apps'),
+  setMachineAddresses: (addresses: string[]) => apiFetch<{ addresses: string[] }>('/api/machines/addresses', { method: 'PUT', body: JSON.stringify({ addresses }) }),
+  addMachine: (name: string, level: MachineLevel) => apiFetch<{ id: string; key: string }>('/api/machines', { method: 'POST', body: JSON.stringify({ name, level }) }),
+  changeMachine: (id: string, patch: { name?: string; level?: MachineLevel }) => apiFetch<{ machine: MachineView }>(`/api/machines/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  newMachineKey: (id: string) => apiFetch<{ id: string; key: string }>(`/api/machines/${id}/key`, { method: 'POST' }),
+  removeMachine: (id: string) => apiFetch<HelperPlace>(`/api/machines/${id}/leave`, { method: 'POST' }),
+  forgetMachine: (id: string) => apiFetch<{ ok: boolean }>(`/api/machines/${id}`, { method: 'DELETE' }),
+  /** Where the helper's own container and data are; only another machine has one. */
+  helperPlace: () => apiFetch<HelperPlace>('/api/helper'),
 });
 
 export type Api = ReturnType<typeof calls>;

@@ -29,6 +29,8 @@ export interface MoveSchedulerDeps {
   getStack: (name: string) => StackRecord | undefined;
   listStacks: () => StackRecord[];
   settings: () => QuietusSettings;
+  /** False on a helper: agents run on the main Quietus only. */
+  agents: boolean;
   /** The agents a search may use; none when the owner did not switch them on for failed updates. */
   providers: (clicked: boolean) => ProviderEntry[];
   digest: (image: string) => Promise<{ digest: string } | { error: string }>;
@@ -107,7 +109,7 @@ export class MoveScheduler {
     const win = isWithinUpdateWindow(s.tags, now);
     return waitOf(s, p, {
       now: now.getTime(), watchOnly: this.deps.settings().watchOnly, isMove: wantsMove(s, p), movesOff: this.off(), moving: this.busy.has(s.name), move: this.facts(s, p),
-      decision: decideUpdateAction(s, { ...p, image: '' }), closedWindow: open || win.allowed ? null : (win.windowTag?.replace(/^window:/i, '') ?? null), backupNot: this.guarded(s), link: this.deps.link(s, p),
+      decision: decideUpdateAction(s, { ...p, image: '' }), closedWindow: open || win.allowed ? null : (win.windowTag?.replace(/^window:/i, '') ?? null), backupNot: this.guarded(s), link: this.deps.link(s, p), agents: this.deps.agents,
     });
   }
 

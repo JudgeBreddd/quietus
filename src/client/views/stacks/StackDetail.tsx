@@ -28,7 +28,7 @@ import { SkippedUpdateRow } from '@/components/skipped-update';
 import { RehearsalControls } from '@/components/rehearsal-controls';
 import { tierNote, waitsForApproval } from '@/lib/rehearsal';
 import type { UpdateOptions } from '@/lib/api';
-import { useApi } from '@/lib/machine';
+import { NO_AGENTS, useAgents, useApi } from '@/lib/machine';
 import { confirmAction, promptText } from '@/lib/confirm';
 import { activeSkips, lastSkip, skippedVersion } from '@/lib/skips';
 import { ProofNote } from '@/components/ProofNote';
@@ -37,7 +37,7 @@ import { lintComposeBestPractices, validateYamlLive } from '@/lib/yaml-lint';
 import { LogsDialog } from './LogsDialog';
 import { PurgeDialog } from './PurgeDialog';
 import { ActionList, Choice, FaceCard, Option } from './StackActions';
-import { LEVEL_INFO, TAG_INFO, TIER_INFO, suggestedTier } from './choices';
+import { LEVEL_INFO, TAG_INFO, TIER_INFO, suggestedTier, tierInfo, tierSaved } from './choices';
 import { stackFace, updateLabel } from '@/lib/stack-face';
 import { SkipDialog } from './SkipDialog';
 import { ReleaseNotesDialog, type ReleaseNotesData } from './ReleaseNotesDialog';
@@ -58,8 +58,7 @@ import {
   OP_NAME,
   type Status,
   stoppedForBackup,
-  TIER_FEEDBACK,
-  TIERS,
+  tiersFor,
 } from './shared';
 import { StackTools } from './StackTools';
 import { StatusBanner } from './StatusBanner';
@@ -101,6 +100,7 @@ export function StackDetail(props: {
   onTabChange: (tab: DrawerTab) => void;
 }) {
   const api = useApi();
+  const agents = useAgents();
   const { stack: selected, reloadKey, busy, busyLabel, setBusy, status, setStatusMsg, setStatusError, onRefresh, fleetStats, usedHostPorts, suggestedPort, findNextFreePort, updatingStack, runUpdate, onDirtyChange } = props;
   const drawerTab = props.tab;
   const [customTagInput, setCustomTagInput] = useState('');
@@ -128,12 +128,12 @@ export function StackDetail(props: {
 
   /** 0.2.2: the owner installs it here, also where the policy would send it to the agent; asked first then (a protected stack asks for its name). */
   const updateNow = async (p: PendingUpdate) => {
-    const { now, routed } = updateChoices(selected, p);
+    const { now, routed } = updateChoices(selected, p, agents);
     const force = routed && now;
     if (force && !waitsForApproval(p) && (p.semverDiff === 'major' || !isProtected(selected))) {
       const yes = await confirmAction({
         title: `Update ${p.serviceName} to ${p.newTag} now?`,
-        description: `${p.semverDiff === 'major' ? 'This is a new major version: read its release notes first. ' : ''}Quietus installs it itself, without the agent, and puts the old version back if the new one does not come up healthy.`,
+        description: `${p.semverDiff === 'major' ? 'This is a new major version: read its release notes first. ' : ''}Quietus installs it itself${agents ? ', without the agent,' : ''} and puts the old version back if the new one does not come up healthy.`,
         confirmLabel: 'Update now',
       });
       if (!yes) return;
@@ -165,8 +165,8 @@ export function StackDetail(props: {
       setBusy(false);
     }
   };
-  const face = stackFace(selected);
-  const suggested = suggestedTier(selected);
+  const face = stackFace(selected, agents);
+  const suggested = suggestedTier(selected, agents);
   const isSelf = selected.name === 'quietus' || selected.containers.some((c) => c.name === 'quietus');
   const fileContent = activeFilePath ? (fileDrafts[activeFilePath] ?? '') : '';
   const dirtyPaths = Object.keys(fileDrafts).filter((p) => fileDrafts[p] !== savedFiles[p]);
@@ -378,7 +378,7 @@ export function StackDetail(props: {
 
   /** One update, by its button here or the main button on top. A recipe with a cost: the server answers with its approval screen (409), never applies it. */
   async function pressUpdate(p: PendingUpdate) {
-    const c = updateChoices(selected, p);
+    const c = updateChoices(selected, p, agents);
     if (c.move) {
       const yes = isProtected(selected) || (await confirmAction({
         title: `Move ${p.serviceName} to ${p.newTag} now?`,
@@ -545,6 +545,7 @@ export function StackDetail(props: {
               busy={busy}
               isSelf={isSelf}
               doing={doing}
+              agents={agents}
               agentBusy={queueingAgent}
               agentLabel={queueingAgent ? 'Asking...' : justQueuedStack === selected.name ? 'Asked ✓' : 'Ask the agent'}
               run={(id) => {
@@ -649,7 +650,7 @@ export function StackDetail(props: {
                           )}
                           {(() => {
                             const waiting = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name);
-                            const stuck = waiting && updateLabel(selected, waiting) === null && !waiting.heldReason;
+                            const stuck = waiting && updateLabel(selected, waiting, agents) === null && !waiting.heldReason;
                             const before = waiting && lastSkip(selected, waiting.serviceName);
                             const move = waiting && !waiting.move && manualMoveFor(selected, waiting.serviceName, waiting.newTag);
                             return (
@@ -781,7 +782,7 @@ export function StackDetail(props: {
                           // R14: each container row shows its own service's pending update.
                           const cp = (selected.pendingUpdates ?? (selected.pendingUpdate ? [selected.pendingUpdate] : [])).find((p) => p.containerName === c.name) ?? null;
                           if (!cp) return null;
-                          const choices = updateChoices(selected, cp);
+                          const choices = updateChoices(selected, cp, agents);
                           const sends = choices.agent;
                           return (
                             <div className="basis-full space-y-2 border-t border-border pt-2">
@@ -819,7 +820,7 @@ export function StackDetail(props: {
                               >
                                 {(updatingStack?.stack === selected.name && updatingStack.service === cp.serviceName) || runningUpdate(selected)?.serviceName === cp.serviceName
                                   ? 'Updating...'
-                                  : (updateLabel(selected, cp) ?? 'Update now')}
+                                  : (updateLabel(selected, cp, agents) ?? 'Update now')}
                               </Button>
                                 </Option>
                                 )}
@@ -860,6 +861,7 @@ export function StackDetail(props: {
                                 What is new
                               </Button>
                                 </Option>
+                                {agents && (
                                 <Option does="An AI agent reads the notes and open bug reports, and says go, wait or move. Uses your AI plan.">
                               <Button
                                 size="sm"
@@ -881,6 +883,7 @@ export function StackDetail(props: {
                                 {selected.briefingNow === cp.serviceName ? 'Reading up...' : 'Ask AI first'}
                               </Button>
                                 </Option>
+                                )}
                                 <Option does="Starts a closed copy of the app with it and compares. The real app keeps running.">
                                   <RehearsalControls key={`${selected.name}/${cp.serviceName}`} stack={selected.name} pending={cp} disabled={busy || updatingStack !== null} />
                                 </Option>
@@ -982,17 +985,17 @@ export function StackDetail(props: {
                   <SetByLabel label={byLabel.tier} />
                 </div>
                 <div role="group" aria-label="Updates" className="grid gap-1.5 sm:grid-cols-2">
-                  {TIERS.map((tier) => (
+                  {tiersFor(agents, [selected.tier]).map((tier) => (
                     <Choice
                       key={tier}
                       raw={tier}
-                      {...TIER_INFO[tier]}
+                      {...tierInfo(tier, agents)}
                       mark={suggested.tier === tier ? 'Suggested' : undefined}
                       on={selected.tier === tier}
                       disabled={Boolean(byLabel.tier)}
                       onPick={async () => {
                         if (!(await confirmTier(selected, tier))) return;
-                        const text = tierNote(selected.pendingUpdate, tier, TIER_FEEDBACK[tier]);
+                        const text = tierNote(selected.pendingUpdate, tier, tierSaved(tier, agents));
                         saveField(selected.name, { tier }, '', undefined, () => setUndoNote({ group: 'tier', text, previous: { tier: selected.tier }, saved: tier }));
                       }}
                     />
@@ -1069,6 +1072,7 @@ export function StackDetail(props: {
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-medium">
                   What an agent may do here <InfoTip text="The most an AI agent may do on this app. Change what each level holds under Agents & API." />
+                  {!agents && <span className="font-normal text-muted-foreground">{NO_AGENTS}</span>}
                 </div>
                 <div role="group" aria-label="What an agent may do" className="grid gap-1.5 sm:grid-cols-2">
                   {API_TIERS.map((lvl) => (

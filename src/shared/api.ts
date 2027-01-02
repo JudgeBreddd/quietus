@@ -70,6 +70,8 @@ export interface MachinesResponse {
   machines: MachineView[];
   /** Where helpers find this Quietus, in the order they try. */
   addresses: string[];
+  /** The version of this Quietus: a new helper starts with the same one. */
+  version: string;
 }
 
 /** Every app of every machine: this one's (`main`), and each other's as it last told them. */
