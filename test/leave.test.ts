@@ -122,7 +122,7 @@ describe('a helper removes its own container', () => {
       assert.deepEqual(d.cli.slice(1), [['rm', '-f', run[run.indexOf('--name') + 1]!]]);
     });
   it('says in few words why it did not start, never with the command', async (t) => {
-    for (const [e, said] of [[{ killed: true, stderr: '' }, 'Docker did not answer in time'], [{ stderr: 'WARNING: x\nError: y\n' }, 'Error: y'], [{ stderr: '' }, 'Docker did not say why'], [{ stderr: RUN_28 }, 'No such image: x']] as const) {
+    for (const [e, said] of [[{ killed: true, stderr: '' }, 'Docker did not answer in time'], [{ stderr: 'WARNING: x\nError: y\n' }, 'Error: y'], [{ stderr: '' }, 'Docker did not say why'], [{ stderr: RUN_28 }, 'No such image: x'], [{ stderr: "docker: invalid reference format\n\nRun 'docker run --help' for more information\n" }, 'docker: invalid reference format']] as const) {
       const { gone } = broken(t, {
         run: () => {
           throw Object.assign(new Error('Command failed: docker run -d --rm'), e);
